@@ -277,7 +277,15 @@ function KitDetail() {
           <tbody>
 
             {assets.map((asset) => (
-              <tr key={asset.asset_id}>
+              <tr
+                key={asset.asset_id}
+                className="asset-row"
+                onClick={(event) => {
+                  if (!event.defaultPrevented && !event.target.closest('a')) {
+                    navigate(`/assets/${asset.asset_id}`)
+                  }
+                }}
+              >
 
                 <td>
                   <Link
@@ -289,9 +297,12 @@ function KitDetail() {
                 </td>
 
                 <td>
-                  <strong>
-                    {asset.name || '—'}
-                  </strong>
+                  <Link
+                    to={`/assets/${asset.asset_id}`}
+                    style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'underline' }}
+                  >
+                    {asset.name || asset.asset_code || 'View asset'}
+                  </Link>
                 </td>
 
                 <td>

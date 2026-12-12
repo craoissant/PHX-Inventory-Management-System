@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
 import './AssetDetails.css'
+
+const MANUAL_STATUSES = ['AVAILABLE', 'IN_SERVICE', 'DAMAGED', 'MISSING', 'LOST', 'RETIRED']
+const CUSTODY_STATUSES = ['CHECKED_OUT', 'BORROWED']
 
 function formatStatus(status) {
   if (!status) return '—'
@@ -33,11 +37,13 @@ function formatKit(asset) {
 export default function AssetDetails() {
   const { assetId } = useParams()
   const navigate = useNavigate()
+  const { pimsUser } = useAuth()
 
   const [asset, setAsset] = useState(null)
   const [movements, setMovements] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [statusChanged, setStatusChanged] = useState(false)
 
   async function loadAsset() {
     setLoading(true)
@@ -68,6 +74,7 @@ export default function AssetDetails() {
   }
 
   useEffect(() => {
+    setStatusChanged(false)
     loadAsset()
   }, [assetId])
 
@@ -100,6 +107,9 @@ export default function AssetDetails() {
       </div>
     )
   }
+
+  const canChangeStatus = pimsUser?.system_role === 'ADMIN' ||
+    (pimsUser?.system_role === 'MANAGER' && asset.responsible_person_id === pimsUser.person_id)
 
   return (
     <div className="asset-detail-page">
@@ -176,6 +186,31 @@ export default function AssetDetails() {
         </div>
       </section>
 
+      {canChangeStatus && (
+        <section className="asset-detail-section" aria-labelledby="asset-status-heading">
+          <div className="asset-detail-section-heading">
+            <h2 id="asset-status-heading">Change asset status</h2>
+          </div>
+          {statusChanged && (
+            <p className="asset-status-feedback" role="status">
+              Status updated to {formatStatus(asset.status)}.
+            </p>
+          )}
+          {CUSTODY_STATUSES.includes(asset.status) ? (
+            <p className="asset-detail-notes">Return this asset before changing its status.</p>
+          ) : (
+            <AssetStatusForm
+              key={asset.asset_id}
+              asset={asset}
+              onSave={async () => {
+                setStatusChanged(true)
+                await loadAsset()
+              }}
+            />
+          )}
+        </section>
+      )}
+
       {asset.notes && (
         <section className="asset-detail-section">
           <div className="asset-detail-section-heading">
@@ -243,5 +278,63 @@ export default function AssetDetails() {
         View this asset's kit →
       </Link>
     </div>
+  )
+}
+
+function AssetStatusForm({ asset, onSave }) {
+  const [nextStatus, setNextStatus] = useState('')
+  const [reason, setReason] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (!nextStatus || saving) return
+
+    setSaving(true)
+    setError('')
+    try {
+      await apiFetch(`/api/assets/${asset.asset_id}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to_status: nextStatus, reason: reason.trim() || null }),
+      })
+      await onSave()
+    } catch (err) {
+      setError(err.message || 'Unable to change asset status.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <form className="asset-status-form asset-detail-notes" onSubmit={handleSubmit}>
+      <label>
+        New status
+        <select
+          value={nextStatus}
+          onChange={(event) => setNextStatus(event.target.value)}
+          disabled={saving}
+          required
+        >
+          <option value="">Select a status</option>
+          {MANUAL_STATUSES.filter((status) => status !== asset.status).map((status) => (
+            <option key={status} value={status}>{formatStatus(status)}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Reason (optional)
+        <input
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          disabled={saving}
+        />
+      </label>
+      <button type="submit" disabled={!nextStatus || saving}>
+        {saving ? 'Saving…' : 'Save status'}
+      </button>
+      {error && <p className="asset-status-feedback asset-status-error" role="alert">{error}</p>}
+    </form>
   )
 }

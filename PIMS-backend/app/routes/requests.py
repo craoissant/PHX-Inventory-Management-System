@@ -327,7 +327,7 @@ def get_requests(
                                   a.responsible_person_id = %s
                                   OR (
                                       r.status = 'RETURN_PENDING'
-                                      AND ri.item_status = 'RETURNED'
+                                      AND ri.item_status IN ('RETURNED', 'MISSING')
                                       AND COALESCE(k.is_general, FALSE) = TRUE
                                   )
                               )
@@ -382,10 +382,12 @@ def get_requests(
                         rp.first_name,
                         ' ',
                         rp.last_name
-                    ) AS responsible_person_name
+                    ) AS responsible_person_name,
+                    COALESCE(k.is_general, FALSE) AS is_general_kit
                 FROM request_items ri
                 JOIN assets a
                     ON a.asset_id = ri.asset_id
+                LEFT JOIN kits k ON k.kit_id = a.kit_id
                 LEFT JOIN people rp
                     ON rp.person_id = a.responsible_person_id
                 WHERE ri.request_id IN ({placeholders})
@@ -424,6 +426,7 @@ def get_requests(
                 decision_notes=row[16],
                 responsible_person_id=row[17],
                 responsible_person_name=row[18],
+                is_general_kit=row[19],
             )
         )
 
@@ -530,7 +533,7 @@ def get_request(
                               a.responsible_person_id = %s
                               OR (
                                   %s = 'RETURN_PENDING'
-                                  AND ri.item_status = 'RETURNED'
+                                  AND ri.item_status IN ('RETURNED', 'MISSING')
                                   AND COALESCE(k.is_general, FALSE) = TRUE
                               )
                           )
@@ -583,10 +586,12 @@ def get_request(
                         rp.first_name,
                         ' ',
                         rp.last_name
-                    ) AS responsible_person_name
+                    ) AS responsible_person_name,
+                    COALESCE(k.is_general, FALSE) AS is_general_kit
                 FROM request_items ri
                 JOIN assets a
                     ON a.asset_id = ri.asset_id
+                LEFT JOIN kits k ON k.kit_id = a.kit_id
                 LEFT JOIN people rp
                     ON rp.person_id = a.responsible_person_id
                 WHERE ri.request_id = %s
@@ -617,6 +622,7 @@ def get_request(
             decision_notes=row[15],
             responsible_person_id=row[16],
             responsible_person_name=row[17],
+            is_general_kit=row[18],
         )
         for row in item_rows
     ]
@@ -1156,7 +1162,7 @@ def declare_checkout(
                     detail="Only the requester can declare asset checkout",
                 )
 
-            if current_status not in {"APPROVED", "CHECKED_OUT"}:
+            if current_status not in {"APPROVED", "CHECKED_OUT", "RETURN_PENDING"}:
                 raise HTTPException(
                     status_code=400,
                     detail="Only approved requests can enter checkout",
@@ -1261,7 +1267,9 @@ def declare_checkout(
 
             taken_count = cursor.fetchone()[0]
 
-            new_status = "CHECKED_OUT" if taken_count else "APPROVED"
+            new_status = current_status
+            if current_status != "RETURN_PENDING":
+                new_status = "CHECKED_OUT" if taken_count else "APPROVED"
 
             cursor.execute(
                 """
@@ -1342,10 +1350,10 @@ def declare_return(
                     detail="Only the requester can declare asset return",
                 )
 
-            if current_status != "CHECKED_OUT":
+            if current_status not in {"CHECKED_OUT", "RETURN_PENDING"}:
                 raise HTTPException(
                     status_code=400,
-                    detail="Only CHECKED_OUT requests can enter return",
+                    detail="Only requests with checked-out equipment can enter return",
                 )
 
             # Validate all assets before changing any of them.
@@ -1460,6 +1468,7 @@ def declare_return(
 # VERIFY RETURN
 # ============================================================
 
+@router.post("/{request_id}/return/finish")
 @router.post("/{request_id}/return/verify")
 def verify_return(
     request_id: str,
@@ -1483,7 +1492,7 @@ def verify_return(
             ),
         )
 
-    if not request.asset_ids:
+    if request.finish_scope is None and not request.asset_ids:
         raise HTTPException(
             status_code=400,
             detail="Select at least one asset to verify as returned",
@@ -1541,104 +1550,65 @@ def verify_return(
             # GET AND LOCK SELECTED RETURNS
             # ------------------------------------------------
 
-            placeholders = ", ".join(
-                ["%s"] * len(request.asset_ids)
-            )
-
+            selected_ids = set(request.asset_ids)
             cursor.execute(
-                f"""
-                SELECT
-                    ri.asset_id,
-                    ri.item_status,
-                    ri.approval_status,
-                    a.responsible_person_id,
-                    COALESCE(k.is_general, FALSE) AS is_general
+                """
+                SELECT ri.asset_id, ri.item_status, ri.approval_status,
+                       a.responsible_person_id, COALESCE(k.is_general, FALSE),
+                       a.status, a.current_possession_id
                 FROM request_items ri
-                JOIN assets a
-                    ON a.asset_id = ri.asset_id
-                LEFT JOIN kits k
-                    ON k.kit_id = a.kit_id
+                JOIN assets a ON a.asset_id = ri.asset_id
+                LEFT JOIN kits k ON k.kit_id = a.kit_id
                 WHERE ri.request_id = %s
-                  AND ri.asset_id IN ({placeholders})
+                  AND ri.item_status IN ('RETURNED', 'MISSING')
+                  AND ri.approval_status = 'APPROVED'
+                  AND (%s OR a.responsible_person_id = %s OR COALESCE(k.is_general, FALSE))
+                ORDER BY a.asset_id
                 FOR UPDATE OF ri, a
                 """,
-                (
-                    request_id,
-                    *request.asset_ids,
-                ),
+                (request_id, verifier_role != "MANAGER", verifier_id),
             )
+            eligible = cursor.fetchall()
+            eligible_ids = {item[0] for item in eligible}
+            if not selected_ids <= eligible_ids:
+                raise HTTPException(409, "Return items changed or are outside your review scope. Refresh and retry.")
 
-            items = cursor.fetchall()
+            missing_items = []
+            if request.finish_scope is not None:
+                if not eligible_ids or eligible_ids != set(request.finish_scope):
+                    raise HTTPException(409, "Return items changed. Refresh and check your selection.")
+                missing_items = [
+                    item for item in eligible if item[0] not in selected_ids and item[1] == "RETURNED"
+                ]
+                if not selected_ids and not missing_items:
+                    raise HTTPException(400, "Select a recovered asset to verify.")
 
-            if len(items) != len(request.asset_ids):
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "One or more selected assets do not "
-                        "belong to this request"
-                    ),
+            items = [item for item in eligible if item[0] in selected_ids]
+            for item in items + missing_items:
+                expected_status = "MISSING" if item[1] == "MISSING" else "CHECKED_OUT"
+                if item[5] != expected_status or str(item[6]) != requested_by:
+                    raise HTTPException(409, "Asset custody changed. Reconcile the asset record before verifying.")
+
+            for asset_id, *_ in missing_items:
+                cursor.execute(
+                    "UPDATE assets SET status = 'MISSING', updated_at = now() WHERE asset_id = %s",
+                    (asset_id,),
                 )
-
-            # ------------------------------------------------
-            # VALIDATE SELECTED ITEMS
-            # ------------------------------------------------
-
-            for item in items:
-                asset_id = item[0]
-                item_status = item[1]
-                approval_status = item[2]
-
-                if approval_status != "APPROVED":
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            f"Asset {asset_id} was not approved "
-                            "for this request"
-                        ),
-                    )
-
-                if item_status != "RETURNED":
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            f"Asset {asset_id} is not currently "
-                            "pending return verification"
-                        ),
-                    )
-
-            # ------------------------------------------------
-            # MANAGER AUTHORIZATION
-            # ------------------------------------------------
-
-            if verifier_role == "MANAGER":
-                unauthorized_assets = []
-
-                for item in items:
-                    asset_id = item[0]
-                    responsible_person_id = item[3]
-                    is_general_kit = item[4]
-
-                    # General-kit equipment has no fixed
-                    # responsible person, so any manager
-                    # can verify its return.
-                    if is_general_kit:
-                        continue
-
-                    if (
-                        responsible_person_id is None
-                        or str(responsible_person_id)
-                        != verifier_id_str
-                    ):
-                        unauthorized_assets.append(str(asset_id))
-
-                if unauthorized_assets:
-                    raise HTTPException(
-                        status_code=403,
-                        detail=(
-                            "You are not authorized to verify "
-                            "one or more selected assets"
-                        ),
-                    )
+                cursor.execute(
+                    """
+                    INSERT INTO asset_movements
+                        (asset_id, movement_type, from_possession_id, to_possession_id,
+                         from_status, to_status, reason, performed_by, notes)
+                    SELECT asset_id, 'STATUS_CHANGE', current_possession_id, current_possession_id,
+                           'CHECKED_OUT', 'MISSING', %s, %s, %s
+                    FROM assets WHERE asset_id = %s
+                    """,
+                    ("Not received during request return verification", verifier_id, request.notes, asset_id),
+                )
+                cursor.execute(
+                    "UPDATE request_items SET item_status = 'MISSING' WHERE request_id = %s AND asset_id = %s",
+                    (request_id, asset_id),
+                )
 
             # ------------------------------------------------
             # PROCESS SELECTED RETURNS
@@ -1670,7 +1640,9 @@ def verify_return(
                     to_status="AVAILABLE",
                     performed_by=verifier_id,
                     performed_role=verifier_role,
-                    reason="Request return",
+                    reason="Recovered missing asset" if item[1] == "MISSING" else "Request return",
+                    allow_request_return=True,
+                    is_general_kit_return=is_general_kit,
                     notes=request.notes,
                 )
 
@@ -1683,7 +1655,7 @@ def verify_return(
                         return_verified_at = now()
                     WHERE request_id = %s
                       AND asset_id = %s
-                      AND item_status = 'RETURNED'
+                      AND item_status IN ('RETURNED', 'MISSING')
                     """,
                     (
                         verifier_id,
@@ -1707,7 +1679,7 @@ def verify_return(
                         WHERE item_status = 'TAKEN'
                     ),
                     COUNT(*) FILTER (
-                        WHERE item_status = 'RETURNED'
+                        WHERE item_status IN ('RETURNED', 'MISSING')
                     )
                 FROM request_items
                 WHERE request_id = %s
@@ -1750,6 +1722,7 @@ def verify_return(
         "request_id": request_id,
         "status": new_status,
         "verified_asset_ids": request.asset_ids,
+        "missing_asset_ids": [item[0] for item in missing_items],
     }
 
 
@@ -1757,6 +1730,7 @@ def verify_return(
 # BULK ITEM-LEVEL APPROVAL
 # ============================================================
 
+@router.post("/{request_id}/items/finish")
 @router.post("/{request_id}/items/decide-all")
 def decide_all_request_items(
     request_id: str,
@@ -1786,7 +1760,7 @@ def decide_all_request_items(
             detail="Decision must be APPROVED or REJECTED",
         )
 
-    if not request.request_item_id:
+    if request.finish_scope is None and not request.request_item_id:
         raise HTTPException(
             status_code=400,
             detail="Select at least one request item",
@@ -1847,64 +1821,48 @@ def decide_all_request_items(
             # FETCH AND LOCK SELECTED ITEMS
             # ------------------------------------------------
 
-            placeholders = ", ".join(
-                ["%s"] * len(request.request_item_id)
-            )
-
-            if decision_maker_role in {"ADMIN", "DEVELOPER"}:
+            selected_ids = set(request.request_item_id)
+            if request.finish_scope is not None:
                 cursor.execute(
-                    f"""
-                    SELECT
-                        ri.request_item_id,
-                        ri.asset_id,
-                        ri.approval_status,
-                        a.status
+                    """
+                    SELECT ri.request_item_id, ri.asset_id, ri.approval_status, a.status
                     FROM request_items ri
-                    JOIN assets a
-                        ON a.asset_id = ri.asset_id
-                    WHERE ri.request_id = %s
-                      AND ri.request_item_id IN ({placeholders})
+                    JOIN assets a ON a.asset_id = ri.asset_id
+                    WHERE ri.request_id = %s AND ri.approval_status = 'PENDING'
+                      AND (%s OR a.responsible_person_id = %s)
+                    ORDER BY a.asset_id
                     FOR UPDATE OF ri, a
                     """,
-                    (
-                        request_id,
-                        *request.request_item_id,
-                    ),
+                    (request_id, decision_maker_role != "MANAGER", decision_maker_id),
                 )
-
+                eligible = cursor.fetchall()
+                eligible_ids = {str(row[0]) for row in eligible}
+                if (
+                    not eligible_ids
+                    or eligible_ids != {str(item_id) for item_id in request.finish_scope}
+                    or not selected_ids <= eligible_ids
+                    or request.decision != "APPROVED"
+                ):
+                    raise HTTPException(409, "Review items changed. Refresh and check your selection.")
+                rows = [row for row in eligible if str(row[0]) in selected_ids]
+                rejected_items = [(row[0], row[1]) for row in eligible if str(row[0]) not in selected_ids]
             else:
                 cursor.execute(
-                    f"""
-                    SELECT
-                        ri.request_item_id,
-                        ri.asset_id,
-                        ri.approval_status,
-                        a.status
+                    """
+                    SELECT ri.request_item_id, ri.asset_id, ri.approval_status, a.status
                     FROM request_items ri
-                    JOIN assets a
-                        ON a.asset_id = ri.asset_id
-                    WHERE ri.request_id = %s
-                      AND ri.request_item_id IN ({placeholders})
-                      AND a.responsible_person_id = %s
+                    JOIN assets a ON a.asset_id = ri.asset_id
+                    WHERE ri.request_id = %s AND ri.request_item_id = ANY(%s::uuid[])
+                      AND (%s OR a.responsible_person_id = %s)
+                    ORDER BY a.asset_id
                     FOR UPDATE OF ri, a
                     """,
-                    (
-                        request_id,
-                        *request.request_item_id,
-                        decision_maker_id,
-                    ),
+                    (request_id, request.request_item_id, decision_maker_role != "MANAGER", decision_maker_id),
                 )
-
-            rows = cursor.fetchall()
-
-            if len(rows) != len(request.request_item_id):
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "One or more selected request items "
-                        "are not available for your decision"
-                    ),
-                )
+                rows = cursor.fetchall()
+                if len(rows) != len(selected_ids):
+                    raise HTTPException(403, "One or more items are outside your review scope.")
+                rejected_items = []
 
             # ------------------------------------------------
             # VALIDATE ALL SELECTED ITEMS BEFORE CHANGING THEM
@@ -1940,24 +1898,25 @@ def decide_all_request_items(
             # APPLY DECISION AND RESOLVE CONFLICTS
             # ------------------------------------------------
 
-            result = _apply_item_decision(
-                cursor=cursor,
-                request_id=request_id,
-                items=[
-                    (item[0], item[1])
-                    for item in rows
-                ],
-                decision=request.decision,
-                decision_maker_id=decision_maker_id,
-                notes=request.notes,
-            )
+            result = None
+            if rejected_items:
+                result = _apply_item_decision(
+                    cursor, request_id, rejected_items, "REJECTED", decision_maker_id, request.notes,
+                )
+            if rows:
+                result = _apply_item_decision(
+                    cursor, request_id, [(row[0], row[1]) for row in rows],
+                    request.decision, decision_maker_id, request.notes,
+                )
 
         connection.commit()
 
     return {
         "request_id": request_id,
         "decision": request.decision,
-        "items_decided": result["items_decided"],
+        "items_decided": len(rows) + len(rejected_items),
+        "items_approved": len(rows) if request.decision == "APPROVED" else 0,
+        "items_rejected": len(rejected_items) + (len(rows) if request.decision == "REJECTED" else 0),
         "conflicting_items_rejected": (
             result["conflicting_items_rejected"]
         ),

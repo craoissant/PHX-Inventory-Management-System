@@ -16,6 +16,8 @@ def perform_asset_handover(
     notes: str | None = None,
     allow_user_checkout: bool = False,
     allow_direct_checkout: bool = False,
+    allow_request_return: bool = False,
+    is_general_kit_return: bool = False,
 ):
     # Validate the operation's permission mode.
     if allow_user_checkout and allow_direct_checkout:
@@ -98,6 +100,7 @@ def perform_asset_handover(
     # Managers may only operate on their responsible assets.
     if (
         performed_role == "MANAGER"
+        and not (allow_request_return and is_general_kit_return)
         and str(responsible_person_id) != str(performed_by)
     ):
         raise HTTPException(
@@ -146,6 +149,7 @@ def perform_asset_handover(
         from_possession_id is not None
         and str(from_possession_id) == str(to_possession_id)
         and not allow_direct_checkout
+        and not allow_request_return
     ):
         raise HTTPException(
             status_code=400,
@@ -185,6 +189,7 @@ def perform_asset_handover(
     movement_type = (
         "ASSIGNMENT"
         if is_checkout_assignment
+        else "STATUS_CHANGE" if str(from_possession_id) == str(to_possession_id)
         else "HANDOVER"
     )
 

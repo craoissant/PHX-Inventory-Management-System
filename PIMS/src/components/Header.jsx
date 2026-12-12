@@ -7,8 +7,9 @@ const pageTitles = {
   '/dashboard': 'Dashboard',
   '/assets': 'Assets',
   '/kits': 'Kits',
-  '/checkout': 'Checkout',
+  '/checkout': 'Check Out',
   '/requests': 'Requests',
+  '/requests/history': 'Request history',
   '/people': 'People',
   '/rls-test': 'RLS Test',
 }

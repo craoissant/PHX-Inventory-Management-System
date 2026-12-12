@@ -121,12 +121,6 @@ function ApprovalWorkspace({ currentPerson }) {
     }))
   }
 
-  function getDefaultVerifyReturnSelection(request) {
-    return getVerifiableReturnItems(request).map(
-      (item) => item.asset_id
-    )
-  }
-
   function toggleVerifyReturnAsset(requestId, assetId, defaultAssetIds) {
     setVerifyReturnSelections((current) => {
       const existing = current[requestId] ?? defaultAssetIds
@@ -140,121 +134,50 @@ function ApprovalWorkspace({ currentPerson }) {
     })
   }
 
-  function handleFinishDecision(request, eligibleItems) {
-    const remainingIds = eligibleItems.map((item) => item.request_item_id)
-    if (remainingIds.length === 0) return
-
-    const itemLabel = remainingIds.length === 1 ? 'item' : 'items'
-    if (!window.confirm(
-      `Finish your review and deny the ${remainingIds.length} remaining ${itemLabel}? Earlier approvals will stay in place.`
-    )) return
-
-    return handleBulkDecision(request.request_id, 'REJECTED', remainingIds)
-  }
-
-  async function handleBulkDecision(requestId, decision, itemIds) {
-    if (itemIds.length === 0 || actionRequestId !== null || refreshing) return
-
+  async function finishReview(requestId, path, payload, confirmation, describeResult) {
+    if (actionRequestId !== null || refreshing || !window.confirm(confirmation)) return
     clearMessages()
     setActionRequestId(requestId)
-
     try {
-      await apiFetch(
-        `/api/requests/${requestId}/items/decide-all`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            decision,
-            request_item_id: itemIds,
-            notes: bulkDecisionNotes[requestId]?.trim() || null,
-          }),
-        }
-      )
-
-      setSuccess(
-        decision === 'APPROVED'
-          ? `${itemIds.length} selected item${itemIds.length === 1 ? '' : 's'} approved.`
-          : `Review complete. ${itemIds.length} remaining item${itemIds.length === 1 ? '' : 's'} denied.`
-      )
-
-      setBulkDecisionSelections((current) => ({
-        ...current,
-        [requestId]: [],
-      }))
-
+      const result = await apiFetch(`/api/requests/${requestId}/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      setSuccess(describeResult(result))
       setBulkDecisionNotes((current) => {
         const next = { ...current }
         delete next[requestId]
         return next
       })
-
       await loadData()
     } catch (err) {
-      console.error('Error applying request decision:', err)
-
-      setError(
-        err.message || 'Failed to update request approval.'
-      )
+      setError(err.message || 'Unable to finish the review.')
     } finally {
       setActionRequestId(null)
     }
   }
 
-  async function handleVerifyReturn(request) {
-    clearMessages()
+  function handleFinishDecision(request, eligible, selected) {
+    const scope = eligible.map((item) => item.request_item_id)
+    return finishReview(request.request_id, 'items/finish', {
+      decision: 'APPROVED',
+      request_item_id: selected,
+      finish_scope: scope,
+      notes: bulkDecisionNotes[request.request_id]?.trim() || null,
+    }, `Finish decision? Approve ${selected.length} checked and deny ${scope.length - selected.length} unchecked.`,
+    (result) => `Decision saved. ${result.items_approved} approved and ${result.items_rejected} denied.`)
+  }
 
-    const defaultAssetIds =
-      getDefaultVerifyReturnSelection(request)
-
-    const selected =
-      verifyReturnSelections[request.request_id] ?? defaultAssetIds
-
-    if (selected.length === 0) {
-      setError('Select at least one asset to verify as returned.')
-      return
-    }
-
-    setActionRequestId(request.request_id)
-
-    try {
-      await apiFetch(
-        `/api/requests/${request.request_id}/return/verify`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            asset_ids: selected,
-            notes: null,
-          }),
-        }
-      )
-
-      setSuccess(
-        'Return verified and physical possession updated.'
-      )
-
-      setVerifyReturnSelections((current) => {
-        const next = { ...current }
-        delete next[request.request_id]
-        return next
-      })
-
-
-      await loadData()
-    } catch (err) {
-      console.error('Failed to verify return:', err)
-
-      setError(
-        err.message || 'Failed to verify return.'
-      )
-    } finally {
-      setActionRequestId(null)
-    }
+  function handleVerifyReturn(request, eligible, selected) {
+    const missingCount = eligible.filter((item) =>
+      item.item_status === 'RETURNED' && !selected.includes(item.asset_id)
+    ).length
+    return finishReview(request.request_id, 'return/finish', {
+      asset_ids: selected,
+      finish_scope: eligible.map((item) => item.asset_id),
+    }, `Finish return review? Verify ${selected.length} received and mark ${missingCount} newly missing.`,
+    (result) => `Return review saved. ${result.verified_asset_ids.length} verified and ${result.missing_asset_ids.length} marked missing.`)
   }
 
   const { pending: approvalRequests, returns: returnRequests } =
@@ -276,7 +199,7 @@ function ApprovalWorkspace({ currentPerson }) {
           {refreshing ? 'Refreshing…' : 'Refresh'}
         </button>
       </header>
-      <Link className="request-link-button" to="/requests">Go to My Requests</Link>
+      <Link className="request-link-button" to="/requests">Go to Requests</Link>
       {error && <div className="request-message request-message-error" role="alert">{error}</div>}
       {success && <div className="request-message request-message-success" role="status">{success}</div>}
       {loading && <p className="requests-loading" role="status">Loading approvals…</p>}
@@ -326,7 +249,7 @@ function ApprovalWorkspace({ currentPerson }) {
                   {request.purpose && <p className="approval-purpose">{request.purpose}</p>}
 
                   <p className="requests-subtitle">
-                    Approve the selected items first. Finishing denies every item still awaiting your decision.
+                    Select what you want to approve. Finish decision approves checked items and denies unchecked items in your review.
                   </p>
 
                   <div className="request-selection-bar">
@@ -431,31 +354,10 @@ function ApprovalWorkspace({ currentPerson }) {
                     <button
                       type="button"
                       className="request-button request-button-primary"
-                      disabled={busy || selected.length === 0}
-                      onClick={() =>
-                        handleBulkDecision(
-                          request.request_id,
-                          'APPROVED',
-                          selected
-                        )
-                      }
+                      disabled={busy}
+                      onClick={() => handleFinishDecision(request, eligible, selected)}
                     >
-                      {actionRequestId === request.request_id
-                        ? 'Saving…'
-                        : `Approve selected${
-                            selected.length > 0
-                              ? ` (${selected.length})`
-                              : ''
-                          }`}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="request-button request-button-danger"
-                      disabled={busy || eligible.length === 0}
-                      onClick={() => handleFinishDecision(request, eligible)}
-                    >
-                      Finish decision
+                      {actionRequestId === request.request_id ? 'Saving…' : 'Finish decision'}
                     </button>
                   </div>
                 </article>
@@ -474,7 +376,7 @@ function ApprovalWorkspace({ currentPerson }) {
                 getVerifiableReturnItems(request)
 
               const defaultVerifyIds =
-                verifiableItems.map((item) => item.asset_id)
+                verifiableItems.filter((item) => item.item_status === 'RETURNED').map((item) => item.asset_id)
 
               const selectedVerifyIds =
                 verifyReturnSelections[request.request_id] ??
@@ -497,9 +399,8 @@ function ApprovalWorkspace({ currentPerson }) {
                       </h3>
 
                       <p>
-                        Equipment eligible for verification is
-                        selected by default. Untick anything that has
-                        not physically come back.
+                        Keep checked only what you physically received. Unchecked declared returns will be marked missing.
+                        Check a previously missing item only after it is found and received.
                       </p>
                     </div>
                   </div>
@@ -530,7 +431,7 @@ function ApprovalWorkspace({ currentPerson }) {
                         />
 
                         <span>
-                          {getAssetDisplayName(item)}
+                          {getAssetDisplayName(item)}{item.item_status === 'MISSING' && ' · Previously marked missing'}
                         </span>
                       </label>
                     ))}
@@ -541,15 +442,15 @@ function ApprovalWorkspace({ currentPerson }) {
                       type="button"
                       className="request-button request-button-primary"
                       disabled={
-                        busy || selectedVerifyIds.length === 0
+                        busy || (selectedVerifyIds.length === 0 && defaultVerifyIds.length === 0)
                       }
                       onClick={() =>
-                        handleVerifyReturn(request)
+                        handleVerifyReturn(request, verifiableItems, selectedVerifyIds)
                       }
                     >
                       {actionRequestId === request.request_id
                         ? 'Verifying…'
-                        : `Verify returned (${selectedVerifyIds.length})`}
+                        : 'Finish return review'}
                     </button>
                   </div>
                 </article>

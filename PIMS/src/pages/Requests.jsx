@@ -1,49 +1,7 @@
-
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { apiFetch } from '../lib/api'
 import './Requests.css'
-
-
-function formatStatus(status) {
-  if (!status) return 'Unknown'
-
-  return status
-    .toLowerCase()
-    .split('_')
-    .map(
-      (word) =>
-        word.charAt(0).toUpperCase() + word.slice(1)
-    )
-    .join(' ')
-}
-
-function formatDate(value) {
-  if (!value) return '—'
-
-  return new Date(value).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  })
-}
-
-function formatPerson(person) {
-  if (!person) return 'Unassigned'
-
-  return (
-    [person.first_name, person.last_name]
-      .filter(Boolean)
-      .join(' ') || 'Unknown'
-  )
-}
-
-function getStatusClass(status) {
-  if (!status) return ''
-
-  return `status-${status
-    .toLowerCase()
-    .replace(/_/g, '-')}`
-}
 
 function getAssetDisplayName(asset) {
   return asset?.name || asset?.asset_code || 'Unknown asset'
@@ -71,39 +29,19 @@ function dateEndIso(value) {
 }
 
 export default function Requests() {
-  const [requests, setRequests] = useState([])
   const [assets, setAssets] = useState([])
   const [kits, setKits] = useState([])
-  const [people, setPeople] = useState([])
   const [currentPerson, setCurrentPerson] = useState(null)
-
   const [selectedAssets, setSelectedAssets] = useState([])
   const [selectedKitId, setSelectedKitId] = useState('')
   const [assetSearch, setAssetSearch] = useState('')
-
   const [purpose, setPurpose] = useState('')
   const [neededFrom, setNeededFrom] = useState('')
   const [neededUntil, setNeededUntil] = useState('')
-
-  const [checkoutSelections, setCheckoutSelections] = useState({})
-  const [returnSelections, setReturnSelections] = useState({})
-  const [expandedRequests, setExpandedRequests] = useState({})
-
-  const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
-  const [actionRequestId, setActionRequestId] = useState(null)
-  const [refreshing, setRefreshing] = useState(false)
-
-
+  const [refreshing, setRefreshing] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
-
-  const peopleById = useMemo(() => {
-    return people.reduce((map, person) => {
-      map[person.person_id] = person
-      return map
-    }, {})
-  }, [people])
 
   const availableAssets = useMemo(() => {
     if (!currentPerson) return []
@@ -141,107 +79,21 @@ export default function Requests() {
 
 
 
-  async function loadData(showRefresh = false) {
-    if (showRefresh) {
-      setRefreshing(true)
-    } else {
-      setLoading(true)
-    }
-
+  async function loadData() {
+    setRefreshing(true)
     setError('')
-
     try {
-      const [
-        currentPersonData,
-        peopleData,
-        assetsData,
-        kitsData,
-        requestsData,
-      ] = await Promise.all([
+      const [person, assets, kits] = await Promise.all([
         apiFetch('/api/auth/me'),
-        apiFetch('/api/people'),
         apiFetch('/api/assets'),
         apiFetch('/api/kits'),
-        apiFetch('/api/requests'),
       ])
-
-      const peopleList = peopleData ?? []
-      const assetsList = assetsData ?? []
-      const kitsList = kitsData ?? []
-
-      const peopleMap = new Map(
-        peopleList.map((person) => [
-          person.person_id,
-          person,
-        ])
-      )
-
-      const assetsMap = new Map(
-        assetsList.map((asset) => [
-          asset.asset_id,
-          asset,
-        ])
-      )
-
-      const kitsMap = new Map(
-        kitsList.map((kit) => [
-          kit.kit_id,
-          kit,
-        ])
-      )
-
-      // GET /api/requests now returns complete request details,
-      // including their items. No individual detail calls needed.
-      const enrichedRequests = (requestsData ?? []).map(
-        (request) => ({
-          ...request,
-
-          requester:
-            peopleMap.get(request.requested_by) ?? {
-              person_id: request.requested_by,
-              first_name:
-                request.requester_name?.split(' ')[0] ?? '',
-              last_name:
-                request.requester_name
-                  ?.split(' ')
-                  .slice(1)
-                  .join(' ') ?? '',
-            },
-
-          decidedBy: request.decided_by
-            ? peopleMap.get(request.decided_by) ?? null
-            : null,
-
-          requestedKit: request.requested_kit_id
-            ? kitsMap.get(request.requested_kit_id) ?? null
-            : null,
-
-          items: (request.items ?? []).map((item) => ({
-            ...item,
-
-            asset:
-              assetsMap.get(item.asset_id) ?? {
-                asset_id: item.asset_id,
-                asset_code: item.asset_code,
-                name: item.asset_name,
-              },
-          })),
-        })
-      )
-
-      setCurrentPerson(currentPersonData)
-      setPeople(peopleList)
-      setAssets(assetsList)
-      setKits(kitsList)
-      setRequests(enrichedRequests)
-    } catch (err) {
-      console.error('Error loading requests:', err)
-
-      setError(
-        err.message || 'Failed to load requests.'
-      )
+      setCurrentPerson(person)
+      setAssets(assets)
+      setKits(kits)
+    } catch (error) {
+      setError(error.message || 'Unable to load equipment.')
     } finally {
-      setLoading(false)
       setRefreshing(false)
     }
   }
@@ -249,17 +101,6 @@ export default function Requests() {
   useEffect(() => {
     loadData()
   }, [])
-
-  function clearMessages() {
-    setError('')
-    setSuccess('')
-  }
-
-  /*
-   * ---------------------------------------------------------
-   * KIT / ASSET SELECTION
-   * ---------------------------------------------------------
-   */
 
   function handleKitChange(kitId) {
     setSelectedKitId(kitId)
@@ -295,47 +136,10 @@ export default function Requests() {
     setSelectedAssets([])
   }
 
-  /*
-   * ---------------------------------------------------------
-   * CHECKOUT / RETURN SELECTIONS
-   * ---------------------------------------------------------
-   */
-
-  function toggleCheckoutAsset(requestId, assetId, defaultAssetIds) {
-    setCheckoutSelections((current) => {
-      const existing = current[requestId] ?? defaultAssetIds
-
-      return {
-        ...current,
-        [requestId]: existing.includes(assetId)
-          ? existing.filter((id) => id !== assetId)
-          : [...existing, assetId],
-      }
-    })
-  }
-
-  function toggleReturnAsset(requestId, assetId, defaultAssetIds) {
-    setReturnSelections((current) => {
-      const existing = current[requestId] ?? defaultAssetIds
-
-      return {
-        ...current,
-        [requestId]: existing.includes(assetId)
-          ? existing.filter((id) => id !== assetId)
-          : [...existing, assetId],
-      }
-    })
-  }
-
-  /*
-   * ---------------------------------------------------------
-   * CREATE REQUEST
-   * ---------------------------------------------------------
-   */
-
   async function handleCreateRequest(event) {
     event.preventDefault()
-    clearMessages()
+    setError('')
+    setSuccess('')
 
     if (!currentPerson) {
       setError('Your person record could not be found.')
@@ -397,181 +201,6 @@ export default function Requests() {
     }
   }
 
-  /*
-   * ---------------------------------------------------------
-   * CANCEL
-   * ---------------------------------------------------------
-   */
-
-  async function handleCancelRequest(requestId) {
-    clearMessages()
-    setActionRequestId(requestId)
-
-    try {
-      await apiFetch(
-        `/api/requests/${requestId}/cancel`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            notes: null,
-          }),
-        }
-      )
-
-      setSuccess('Request cancelled.')
-      await loadData()
-    } catch (err) {
-      console.error('Failed to cancel request:', err)
-
-      setError(
-        err.message || 'Failed to cancel request.'
-      )
-    } finally {
-      setActionRequestId(null)
-    }
-  }
-
-  /*
-   * ---------------------------------------------------------
-   * CHECKOUT
-   * ---------------------------------------------------------
-   */
-
-  async function handleDeclareCheckout(request) {
-    clearMessages()
-
-    const requestId = request.request_id
-
-    const approvedAssetIds = request.items
-      .filter(
-        (item) =>
-          item.item_status === 'REQUESTED' &&
-          item.approval_status === 'APPROVED'
-      )
-      .map((item) => item.asset_id)
-
-    const selected =
-      checkoutSelections[requestId] ?? approvedAssetIds
-
-    if (selected.length === 0) {
-      setError('Select at least one asset that you actually took.')
-      return
-    }
-
-    setActionRequestId(requestId)
-
-    try {
-      await apiFetch(`/api/requests/${requestId}/checkout`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          asset_ids: selected,
-        }),
-      })
-
-      setSuccess('Equipment taken successfully.')
-
-      setCheckoutSelections((current) => {
-        const next = { ...current }
-        delete next[requestId]
-        return next
-      })
-
-      await loadData()
-    } catch (err) {
-      console.error('Failed to declare checkout:', err)
-
-      setError(
-        err.message || 'Failed to check out equipment.'
-      )
-    } finally {
-      setActionRequestId(null)
-    }
-  }
-
-  /*
-   * ---------------------------------------------------------
-   * RETURN
-   * ---------------------------------------------------------
-   */
-
-  async function handleDeclareReturn(request) {
-    clearMessages()
-
-    const takenAssetIds = request.items
-      .filter((item) => item.item_status === 'TAKEN')
-      .map((item) => item.asset_id)
-
-    const selected =
-      returnSelections[request.request_id] ?? takenAssetIds
-
-    if (selected.length === 0) {
-      setError('Select at least one asset that you actually returned.')
-      return
-    }
-
-    setActionRequestId(request.request_id)
-
-    try {
-      await apiFetch(
-        `/api/requests/${request.request_id}/return`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            asset_ids: selected,
-          }),
-        }
-      )
-
-      setSuccess('Return declaration submitted for verification.')
-
-      setReturnSelections((current) => {
-        const next = { ...current }
-        delete next[request.request_id]
-        return next
-      })
-
-      await loadData()
-    } catch (err) {
-      console.error('Failed to declare return:', err)
-
-      setError(
-        err.message || 'Failed to declare return.'
-      )
-    } finally {
-      setActionRequestId(null)
-    }
-  }
-
-  function toggleRequestExpanded(requestId) {
-    setExpandedRequests((current) => ({
-      ...current,
-      [requestId]: !current[requestId],
-    }))
-  }
-
-  if (loading) {
-    return (
-      <div className="requests-page">
-        <div className="requests-loading">
-          Loading requests…
-        </div>
-      </div>
-    )
-  }
-
-  const myRequests = requests.filter(
-    (request) =>
-      request.requested_by === currentPerson?.person_id
-  )
 
   return (
     <div className="requests-page my-requests-page">
@@ -579,19 +208,19 @@ export default function Requests() {
         <div>
           <p className="eyebrow">Equipment</p>
 
-          <h1>My Requests</h1>
+          <h1>Requests</h1>
 
           <p className="requests-subtitle">
-            Request equipment and track your pickups and returns.
+            Choose the equipment and dates for a new request.
           </p>
         </div>
 
         <div className="request-header-actions">
-          <a className="request-link-button" href="#request-history">View history</a>
+          <Link className="request-link-button" to="/requests/history">View request history</Link>
           <button
             type="button"
             className="request-button request-button-light"
-            onClick={() => loadData(true)}
+            onClick={loadData}
             disabled={refreshing}
           >
             {refreshing ? 'Refreshing…' : 'Refresh'}
@@ -758,6 +387,7 @@ export default function Requests() {
                   className="request-submit"
                   disabled={
                     creating ||
+                    refreshing ||
                     selectedAssets.length === 0 ||
                     !neededFrom ||
                     !neededUntil ||
@@ -769,346 +399,6 @@ export default function Requests() {
               </fieldset>
             </form>
           </div>
-        </section>
-
-        <section className="request-section" id="request-history" aria-labelledby="request-history-heading" tabIndex={-1}>
-          <div className="request-section-heading">
-            <h2 id="request-history-heading">Request history</h2>
-          </div>
-
-          {myRequests.length === 0 ? (
-            <div className="request-empty">
-              You haven't made any equipment requests yet.
-            </div>
-          ) : (
-            <div className="request-list">
-              {myRequests.map((request) => {
-                const expanded =
-                  !!expandedRequests[request.request_id]
-
-                const busy =
-                  actionRequestId === request.request_id
-
-                const approvedItems = request.items.filter(
-                  (item) =>
-                    item.item_status === 'REQUESTED' &&
-                    item.approval_status === 'APPROVED'
-                )
-
-                const takenItems = request.items.filter(
-                  (item) => item.item_status === 'TAKEN'
-                )
-
-                const approvedAssetIds =
-                  approvedItems.map((item) => item.asset_id)
-
-                const takenAssetIds =
-                  takenItems.map((item) => item.asset_id)
-
-                const selectedCheckout =
-                  checkoutSelections[request.request_id] ??
-                  approvedAssetIds
-
-                const selectedReturn =
-                  returnSelections[request.request_id] ??
-                  takenAssetIds
-
-                return (
-                  <article
-                    key={request.request_id}
-                    className="request-history-card"
-                  >
-                    <button
-                      type="button"
-                      className="request-card-top"
-                      onClick={() =>
-                        toggleRequestExpanded(request.request_id)
-                      }
-                    >
-                      <div>
-                        <span className="request-card-date">
-                          {formatDate(request.created_at)}
-                        </span>
-
-                        <h3>
-                          {request.requestedKit
-                            ? `${request.requestedKit.kit_code} · ${request.requestedKit.kit_name}`
-                            : `${request.items.length} equipment item${
-                                request.items.length === 1 ? '' : 's'
-                              }`}
-                        </h3>
-
-                        {request.purpose && (
-                          <p>{request.purpose}</p>
-                        )}
-                      </div>
-
-                      <div className="request-card-status">
-                        <span
-                          className={`request-status ${getStatusClass(
-                            request.status
-                          )}`}
-                        >
-                          {formatStatus(request.status)}
-                        </span>
-
-                        <span className="request-chevron">
-                          {expanded ? '−' : '+'}
-                        </span>
-                      </div>
-                    </button>
-
-                    {expanded && (
-                      <div className="request-card-body">
-                        <div className="request-card-details">
-                          <span>
-                            <strong>From</strong>
-                            {formatDate(request.needed_from)}
-                          </span>
-
-                          <span>
-                            <strong>Return by</strong>
-                            {formatDate(request.needed_until)}
-                          </span>
-
-                          <span>
-                            <strong>Equipment</strong>
-                            {request.items.length} item
-                            {request.items.length === 1 ? '' : 's'}
-                          </span>
-                        </div>
-
-                        <div className="request-item-list">
-                          {request.items.map((item) => (
-                            <div
-                              key={item.request_item_id}
-                              className="request-item"
-                            >
-                              <div>
-                                <strong>
-                                  {getAssetDisplayName(item.asset)}
-                                </strong>
-                                {getAssetReference(item.asset) && (
-                                  <span>{getAssetReference(item.asset)}</span>
-                                )}
-
-                                <span>
-                                  {item.responsible_person_name ||
-                                    (item.responsible_person_id
-                                      ? formatPerson(
-                                          peopleById[
-                                            item.responsible_person_id
-                                          ]
-                                        )
-                                      : 'General')}
-                                </span>
-                              </div>
-
-                              <div className="request-item-meta">
-                                <span
-                                  className={`request-status ${getStatusClass(
-                                    item.approval_status
-                                  )}`}
-                                >
-                                  {formatStatus(item.approval_status)}
-                                </span>
-
-                                <span>
-                                  {formatStatus(item.item_status)}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* PENDING */}
-
-                        {request.status === 'PENDING' && (
-                          <div className="request-inline-action">
-                            <p>
-                              Waiting for the responsible manager to
-                              approve this request.
-                            </p>
-
-                            <button
-                              type="button"
-                              className="request-button request-button-light"
-                              disabled={busy}
-                              onClick={() =>
-                                handleCancelRequest(request.request_id)
-                              }
-                            >
-                              {busy ? 'Cancelling…' : 'Cancel request'}
-                            </button>
-                          </div>
-                        )}
-
-                        {/* CHECKOUT */}
-
-                        {['APPROVED', 'CHECKED_OUT'].includes(
-                          request.status
-                        ) &&
-                          approvedItems.length > 0 && (
-                            <div className="request-inline-action request-take-action">
-                              <p className="eyebrow">Approved</p>
-
-                              <h4>What did you actually take?</h4>
-
-                              <p>
-                                Everything is selected by default.
-                                Untick anything you did not take.
-                              </p>
-
-                              <div className="request-check-list">
-                                {approvedItems.map((item) => (
-                                  <label key={item.request_item_id}>
-                                    <input
-                                      type="checkbox"
-                                      checked={selectedCheckout.includes(
-                                        item.asset_id
-                                      )}
-                                      onChange={() =>
-                                        toggleCheckoutAsset(
-                                          request.request_id,
-                                          item.asset_id,
-                                          approvedAssetIds
-                                        )
-                                      }
-                                    />
-
-                                    <span>
-                                      <strong>{getAssetDisplayName(item.asset)}</strong>
-                                      {getAssetReference(item.asset) && (
-                                        <small> · {getAssetReference(item.asset)}</small>
-                                      )}
-                                    </span>
-                                  </label>
-                                ))}
-                              </div>
-
-                              <button
-                                type="button"
-                                className="request-button request-button-primary"
-                                disabled={
-                                  busy || selectedCheckout.length === 0
-                                }
-                                onClick={() =>
-                                  handleDeclareCheckout(request)
-                                }
-                              >
-                                {busy
-                                  ? 'Saving…'
-                                  : `Confirm taken (${selectedCheckout.length})`}
-                              </button>
-                            </div>
-                          )}
-
-                        {/* RETURN */}
-
-                        {request.status === 'CHECKED_OUT' &&
-                          takenItems.length > 0 && (
-                            <div className="request-inline-action request-take-action">
-                              <p className="eyebrow">Returning</p>
-
-                              <h4>What did you bring back?</h4>
-
-                              <p>
-                                Everything is selected by default.
-                                Untick anything you did not return.
-                              </p>
-
-                              <div className="request-check-list">
-                                {takenItems.map((item) => (
-                                  <label key={item.request_item_id}>
-                                    <input
-                                      type="checkbox"
-                                      checked={selectedReturn.includes(
-                                        item.asset_id
-                                      )}
-                                      onChange={() =>
-                                        toggleReturnAsset(
-                                          request.request_id,
-                                          item.asset_id,
-                                          takenAssetIds
-                                        )
-                                      }
-                                    />
-
-                                    <span>
-                                      <strong>{getAssetDisplayName(item.asset)}</strong>
-                                      {getAssetReference(item.asset) && (
-                                        <small> · {getAssetReference(item.asset)}</small>
-                                      )}
-                                    </span>
-                                  </label>
-                                ))}
-                              </div>
-
-                              <button
-                                type="button"
-                                className="request-button request-button-primary"
-                                disabled={
-                                  busy || selectedReturn.length === 0
-                                }
-                                onClick={() =>
-                                  handleDeclareReturn(request)
-                                }
-                              >
-                                {busy
-                                  ? 'Sending…'
-                                  : `Return equipment (${selectedReturn.length})`}
-                              </button>
-                            </div>
-                          )}
-
-                        {/* RETURN PENDING */}
-
-                        {request.status === 'RETURN_PENDING' && (
-                          <div className="request-inline-action request-info-action">
-                            <p className="eyebrow">Return sent</p>
-
-                            <h4>
-                              Waiting for the responsible manager to
-                              verify the return.
-                            </h4>
-
-                            <p>You don't need to do anything else.</p>
-                          </div>
-                        )}
-
-                        {/* REJECTED */}
-
-                        {request.status === 'REJECTED' && (
-                          <div className="request-inline-action request-info-action">
-                            <p className="eyebrow">Request denied</p>
-
-                            <h4>
-                              This request was not approved.
-                            </h4>
-                          </div>
-                        )}
-
-                        {/* COMPLETE */}
-
-                        {['COMPLETED', 'FULFILLED'].includes(
-                          request.status
-                        ) && (
-                          <div className="request-inline-action request-info-action">
-                            <p className="eyebrow">Complete</p>
-
-                            <h4>
-                              All equipment has been returned and
-                              verified.
-                            </h4>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </article>
-                )
-              })}
-            </div>
-          )}
         </section>
       </div>
     </div>

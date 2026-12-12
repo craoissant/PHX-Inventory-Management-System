@@ -1,7 +1,9 @@
 
-import { NavLink } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { NavLink, useLocation } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
-import { canReviewRequests } from '../lib/requestReview'
+import { canReviewRequests, hasRequestCheckout } from '../lib/requestReview'
+import { apiFetch } from '../lib/api'
 
 const sections = [
   {
@@ -20,7 +22,7 @@ const sections = [
   {
     label: 'OPERATIONS',
     items: [
-      { label: 'Checkout', path: '/checkout' },
+      { label: 'Check Out', path: '/checkout' },
     ],
   },
   {
@@ -33,6 +35,36 @@ const sections = [
 
 function Sidebar() {
   const { pimsUser } = useAuth()
+  const { pathname } = useLocation()
+  const personId = pimsUser?.person_id
+  const reviewer = canReviewRequests(pimsUser)
+  const [checkoutPersonId, setCheckoutPersonId] = useState(null)
+
+  useEffect(() => {
+    if (!personId || reviewer) return
+    let active = true
+    async function checkAccess() {
+      try {
+        const requests = await apiFetch('/api/requests')
+        if (active) {
+          setCheckoutPersonId(requests.some((request) => hasRequestCheckout(request, personId)) ? personId : null)
+        }
+      } catch {
+        // Keep the last known result during a connectivity interruption.
+      }
+    }
+
+    checkAccess()
+    const timer = window.setInterval(checkAccess, 60000)
+    window.addEventListener('focus', checkAccess)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      window.removeEventListener('focus', checkAccess)
+    }
+  }, [pathname, personId, reviewer])
+
+  const showCheckout = reviewer || (personId && checkoutPersonId === personId)
 
   return (
     <aside className="sidebar">
@@ -55,7 +87,7 @@ function Sidebar() {
             Approvals
           </NavLink>
         )}
-        {sections.map((section) => (
+        {sections.filter((section) => section.label !== 'OPERATIONS' || showCheckout).map((section) => (
           <div className="sidebar-section" key={section.label}>
             <div className="sidebar-section-label">
               {section.label}

@@ -15,11 +15,11 @@ export function getVerifiableReturnItems(person, request) {
       request.status !== 'RETURN_PENDING') return []
 
   return request.items.filter((item) =>
-    item.item_status === 'RETURNED' &&
+    ['RETURNED', 'MISSING'].includes(item.item_status) &&
     item.approval_status === 'APPROVED' &&
     (person.system_role !== 'MANAGER' ||
       item.responsible_person_id === person.person_id ||
-      !item.responsible_person_id)
+      item.is_general_kit)
   )
 }
 
@@ -30,4 +30,21 @@ export function getApprovalQueues(person, requests) {
     ),
     returns: requests.filter((request) => getVerifiableReturnItems(person, request).length > 0),
   }
+}
+
+export function getRequestCheckoutItems(request) {
+  const pickup = ['APPROVED', 'CHECKED_OUT', 'RETURN_PENDING'].includes(request.status)
+    ? request.items.filter((item) => item.approval_status === 'APPROVED' && item.item_status === 'REQUESTED')
+    : []
+  const returns = ['CHECKED_OUT', 'RETURN_PENDING'].includes(request.status)
+    ? request.items.filter((item) => item.approval_status === 'APPROVED' && item.item_status === 'TAKEN')
+    : []
+
+  return { pickup, returns }
+}
+
+export function hasRequestCheckout(request, personId) {
+  if (request.requested_by !== personId) return false
+  const { pickup, returns } = getRequestCheckoutItems(request)
+  return pickup.length > 0 || returns.length > 0
 }

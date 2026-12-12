@@ -48,6 +48,7 @@ class AssetBulkDecision(BaseModel):
     decision: str
     item_ids: list[UUID] = Field(default_factory=list)
     request_item_id: list[str]
+    finish_scope: list[UUID] | None = None
     notes: str | None = None
 
 
@@ -80,6 +81,7 @@ class RequestDetailItemResponse(BaseModel):
     # Asset responsibility
     responsible_person_id: UUID | None
     responsible_person_name: str | None
+    is_general_kit: bool = False
 
 
 class RequestDetailResponse(BaseModel):
@@ -113,4 +115,5 @@ class RequestDetailResponse(BaseModel):
 
 class AssetReturnVerify(BaseModel):
     asset_ids: list[UUID] = Field(default_factory=list)
+    finish_scope: list[UUID] | None = None
     notes: str | None = None

@@ -1,3 +1,6 @@
+import { useAuth } from '../contexts/AuthContext'
+import { canReviewRequests } from '../lib/requestReview'
+import RequestCheckout from './RequestCheckout'
 
 import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../lib/api'
@@ -6,6 +9,19 @@ import './Checkout.css'
 const MANAGEMENT_ROLES = ['MANAGER', 'ADMIN', 'DEVELOPER']
 
 function Checkout() {
+  const { pimsUser } = useAuth()
+  if (!pimsUser) return null
+
+  return (
+    <div className="requests-page my-requests-page">
+      <header className="requests-header"><h2>Check Out</h2></header>
+      <RequestCheckout key={pimsUser.person_id} person={pimsUser} />
+      {canReviewRequests(pimsUser) && <DirectCheckout />}
+    </div>
+  )
+}
+
+function DirectCheckout() {
   const [currentPerson, setCurrentPerson] = useState(null)
   const [assets, setAssets] = useState([])
   const [kits, setKits] = useState([])
@@ -164,14 +180,14 @@ function Checkout() {
     setSuccess('')
   }
 
-  async function handleCheckout() {
-    if (selectedAssets.length === 0) {
+  async function handleCheckout(assetIds) {
+    if (assetIds.length === 0) {
       setError('Select at least one asset to check out.')
       return
     }
 
     const confirmed = window.confirm(
-      `Check out ${selectedAssets.length} asset(s) directly to yourself? This will not create a request.`,
+      `Check out ${assetIds.length} asset(s) directly to yourself? This will not create a request.`,
     )
 
     if (!confirmed) return
@@ -187,14 +203,14 @@ function Checkout() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          asset_ids: selectedAssets,
+          asset_ids: assetIds,
           notes: notes.trim() || null,
         }),
       })
 
       setSuccess(
         result.message ||
-          `${selectedAssets.length} asset(s) checked out successfully.`,
+          `${assetIds.length} asset(s) checked out successfully.`,
       )
 
       setSelectedAssets([])
@@ -260,7 +276,7 @@ function Checkout() {
 
   if (!hasManagementAccess) {
     return (
-      <main className="checkout-page">
+      <section className="checkout-page">
         <div className="checkout-error">
           <h2>Asset operations unavailable</h2>
           <p>
@@ -268,7 +284,7 @@ function Checkout() {
             and Developers.
           </p>
         </div>
-      </main>
+      </section>
     )
   }
 
@@ -279,14 +295,14 @@ function Checkout() {
     : 'checked-out'
 
   return (
-    <main className="checkout-page">
+    <section className="checkout-page">
       <header className="checkout-header">
         <div>
           <p className="checkout-eyebrow">ASSET OPERATIONS</p>
 
-          <h1>
+          <h2>
             {isCheckout ? 'Direct Checkout' : 'Return Assets'}
-          </h1>
+          </h2>
 
           <p className="checkout-description">
             {isCheckout
@@ -369,6 +385,17 @@ function Checkout() {
           </div>
         )}
       </section>
+
+      {isManager && isCheckout && visibleAssets.length > 0 && (
+        <button
+          type="button"
+          className="request-button request-button-light"
+          disabled={submitting}
+          onClick={() => handleCheckout(visibleAssets.map((asset) => asset.asset_id))}
+        >
+          Check out my available kit assets
+        </button>
+      )}
 
       <div className="checkout-table-meta">
         <span>
@@ -517,7 +544,7 @@ function Checkout() {
           <button
             type="button"
             className="checkout-submit"
-            onClick={isCheckout ? handleCheckout : handleReturn}
+            onClick={isCheckout ? () => handleCheckout(selectedAssets) : handleReturn}
             disabled={submitting || selectedAssets.length === 0}
           >
             {submitting
@@ -530,7 +557,7 @@ function Checkout() {
           </button>
         </div>
       </section>
-    </main>
+    </section>
   )
 }
 

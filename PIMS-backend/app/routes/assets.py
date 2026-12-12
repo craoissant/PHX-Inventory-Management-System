@@ -259,6 +259,14 @@ def change_asset_status(
                     ),
                 )
 
+            if from_status == "MISSING":
+                cursor.execute(
+                    "SELECT 1 FROM request_items WHERE asset_id = %s AND item_status = 'MISSING' LIMIT 1",
+                    (asset_id,),
+                )
+                if cursor.fetchone():
+                    raise HTTPException(409, "Recover this asset through its request return review.")
+
             if from_status == request.to_status:
                 raise HTTPException(
                     status_code=400,
@@ -507,6 +515,19 @@ def direct_return(
                     )
 
                 status, responsible_person_id, assigned_person_id = asset
+
+                cursor.execute(
+                    """
+                    SELECT 1 FROM request_items ri
+                    JOIN requests r ON r.request_id = ri.request_id
+                    WHERE ri.asset_id = %s AND ri.item_status IN ('TAKEN', 'RETURNED')
+                      AND r.status IN ('CHECKED_OUT', 'RETURN_PENDING')
+                    LIMIT 1
+                    """,
+                    (asset_id,),
+                )
+                if cursor.fetchone():
+                    raise HTTPException(409, "Return this asset through its equipment request.")
 
                 if status != "CHECKED_OUT":
                     raise HTTPException(

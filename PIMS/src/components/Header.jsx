@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { useAuth } from '../contexts/AuthContext'
 
 const pageTitles = {
   '/dashboard': 'Dashboard',
@@ -31,47 +32,13 @@ function getPageTitle(pathname) {
 }
 
 function Header() {
-  const [person, setPerson] = useState(null)
+  const { pimsUser: person } = useAuth()
   const [menuOpen, setMenuOpen] = useState(false)
 
   const menuRef = useRef(null)
   const location = useLocation()
 
   const pageTitle = getPageTitle(location.pathname)
-
-  useEffect(() => {
-    async function loadPerson() {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser()
-
-      if (!user) return
-
-      const { data, error } = await supabase
-        .from('people')
-        .select(`
-          person_id,
-          first_name,
-          last_name,
-          system_role,
-          team:teams!people_team_id_fkey (
-            team_code
-          )
-        `)
-        .eq('auth_user_id', user.id)
-        .eq('active', true)
-        .single()
-
-      if (error) {
-        console.error('Failed to load header user:', error)
-        return
-      }
-
-      setPerson(data)
-    }
-
-    loadPerson()
-  }, [])
 
   useEffect(() => {
     function handleClickOutside(event) {
@@ -124,7 +91,7 @@ function Header() {
       .map((name) => name.charAt(0).toUpperCase())
       .join('') || 'U'
 
-  const teamCode = person?.team?.team_code
+  const teamCode = person?.team_code
 
   return (
     <header className="header">

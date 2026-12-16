@@ -2,8 +2,9 @@ import { useAuth } from '../contexts/AuthContext'
 import { canReviewRequests } from '../lib/requestReview'
 import RequestCheckout from './RequestCheckout'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { apiFetch } from '../lib/api'
+import { useApiQuery } from '../lib/useApiQuery'
 import './Checkout.css'
 
 const MANAGEMENT_ROLES = ['MANAGER', 'ADMIN', 'DEVELOPER']
@@ -22,10 +23,13 @@ function Checkout() {
 }
 
 function DirectCheckout() {
-  const [currentPerson, setCurrentPerson] = useState(null)
-  const [assets, setAssets] = useState([])
-  const [kits, setKits] = useState([])
-  const [loading, setLoading] = useState(true)
+  const { pimsUser: currentPerson } = useAuth()
+  const assetsQuery = useApiQuery('/api/assets')
+  const kitsQuery = useApiQuery('/api/kits')
+  const assets = assetsQuery.data ?? []
+  const kits = kitsQuery.data ?? []
+  const loadError = assetsQuery.error?.message || kitsQuery.error?.message
+  const loading = assetsQuery.isPending || kitsQuery.isPending
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -36,29 +40,12 @@ function DirectCheckout() {
   const [mode, setMode] = useState('CHECKOUT')
 
   async function loadData() {
-    setLoading(true)
     setError('')
-
-    try {
-      const [me, assetData, kitData] = await Promise.all([
-        apiFetch('/api/auth/me'),
-        apiFetch('/api/assets'),
-        apiFetch('/api/kits'),
-      ])
-
-      setCurrentPerson(me)
-      setAssets(assetData)
-      setKits(kitData)
-    } catch (err) {
-      setError(err.message || 'Failed to load asset data.')
-    } finally {
-      setLoading(false)
-    }
+    await Promise.all([
+      assetsQuery.refetch({ cancelRefetch: false }),
+      kitsQuery.refetch({ cancelRefetch: false }),
+    ])
   }
-
-  useEffect(() => {
-    loadData()
-  }, [])
 
   const isManager = currentPerson?.system_role === 'MANAGER'
 
@@ -341,9 +328,9 @@ function DirectCheckout() {
         </button>
       </div>
 
-      {error && (
+      {(error || loadError) && (
         <div className="checkout-message checkout-message-error">
-          {error}
+          {error || loadError}
         </div>
       )}
 

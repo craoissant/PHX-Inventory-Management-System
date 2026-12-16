@@ -1,17 +1,18 @@
+import { lazy, Suspense } from 'react'
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { useAuth } from './contexts/AuthContext'
 import AppLayout from './layouts/AppLayout'
-import Checkout from './pages/Checkout'
-import Dashboard from './pages/Dashboard'
-import Assets from './pages/Assets'
-import AssetDetails from './pages/AssetDetails'
-import Kits from './pages/Kits'
-import Requests from './pages/Requests'
-import RequestHistory from './pages/RequestHistory'
-import Approval from './pages/Approval'
-import People from './pages/People'
-import Login from './pages/Login'
-import KitDetail from './pages/KitDetails'
+const Checkout = lazy(() => import('./pages/Checkout'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Assets = lazy(() => import('./pages/Assets'))
+const AssetDetails = lazy(() => import('./pages/AssetDetails'))
+const Kits = lazy(() => import('./pages/Kits'))
+const Requests = lazy(() => import('./pages/Requests'))
+const RequestHistory = lazy(() => import('./pages/RequestHistory'))
+const Approval = lazy(() => import('./pages/Approval'))
+const People = lazy(() => import('./pages/People'))
+const Login = lazy(() => import('./pages/Login'))
+const KitDetail = lazy(() => import('./pages/KitDetails'))
 
 function ProtectedRoute() {
   const { user, loading } = useAuth()
@@ -48,30 +49,32 @@ function LoginRoute() {
 
 function App() {
   return (
-    <Routes>
-      {/* Login */}
-      <Route path="/login" element={<LoginRoute />} />
+    <Suspense fallback={<p className="dashboard-state" role="status">Loading page…</p>}>
+      <Routes>
+        {/* Login */}
+        <Route path="/login" element={<LoginRoute />} />
 
-      {/* Protected application */}
-      <Route element={<ProtectedRoute />}>
-        <Route element={<AppLayout />}>
+        {/* Protected application */}
+        <Route element={<ProtectedRoute />}>
+          <Route element={<AppLayout />}>
           
-          <Route path="/checkout" element={<Checkout />} />
-          <Route path="/dashboard" element={<Dashboard />} />
-          <Route path="/assets" element={<Assets />} />
-          <Route path="/assets/:assetId" element={<AssetDetails />} />
-          <Route path="/kits" element={<Kits />} />
-          <Route path="/kits/:kitId" element={<KitDetail />} />
-          <Route path="/requests" element={<Requests />} />
-          <Route path="/requests/history" element={<RequestHistory />} />
-          <Route path="/approvals" element={<Approval />} />
-          <Route path="/people" element={<People />} />
+            <Route path="/checkout" element={<Checkout />} />
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/assets" element={<Assets />} />
+            <Route path="/assets/:assetId" element={<AssetDetails />} />
+            <Route path="/kits" element={<Kits />} />
+            <Route path="/kits/:kitId" element={<KitDetail />} />
+            <Route path="/requests" element={<Requests />} />
+            <Route path="/requests/history" element={<RequestHistory />} />
+            <Route path="/approvals" element={<Approval />} />
+            <Route path="/people" element={<People />} />
+          </Route>
         </Route>
-      </Route>
 
-      {/* Root */}
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
-    </Routes>
+        {/* Root */}
+        <Route path="/" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
+    </Suspense>
   )
 }
 

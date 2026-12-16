@@ -97,14 +97,16 @@ def get_current_user(
             cursor.execute(
                 """
                 SELECT
-                    person_id,
-                    first_name,
-                    last_name,
-                    system_role,
-                    team_id
-                FROM people
-                WHERE auth_user_id = %s
-                  AND active = TRUE
+                    p.person_id,
+                    p.first_name,
+                    p.last_name,
+                    p.system_role,
+                    p.team_id,
+                    t.team_code
+                FROM people p
+                LEFT JOIN teams t ON t.team_id = p.team_id AND t.active = TRUE
+                WHERE p.auth_user_id = %s
+                  AND p.active = TRUE
                 """,
                 (auth_user_uuid,),
             )
@@ -136,6 +138,7 @@ def get_current_user(
         "last_name": person[2],
         "system_role": person[3],
         "team_id": str(person[4]) if person[4] else None,
+        "team_code": person[5],
     }
 
 

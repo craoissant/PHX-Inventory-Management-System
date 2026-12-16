@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { apiFetch } from '../lib/api'
+import { useMemo, useState } from 'react'
+import { useApiQuery } from '../lib/useApiQuery'
 import { useNavigate } from 'react-router-dom'
 
 function formatPerson(personName) {
@@ -15,30 +15,13 @@ function formatTeam(team) {
 function Kits() {
   const navigate = useNavigate()
 
-  const [kits, setKits] = useState([])
+  const query = useApiQuery('/api/kits')
+  const kits = query.data ?? []
   const [filter, setFilter] = useState('ALL')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const loading = query.isPending
+  const error = query.error?.message
+  const loadKits = () => query.refetch()
 
-  useEffect(() => {
-    loadKits()
-  }, [])
-
-  async function loadKits() {
-  setLoading(true)
-  setError('')
-
-  try {
-    const data = await apiFetch('/api/kits')
-
-    setKits(data ?? [])
-  } catch (error) {
-    console.error('Error loading kits:', error)
-    setError(error.message)
-  } finally {
-    setLoading(false)
-  }
-}
   const filteredKits = useMemo(() => {
     if (filter === 'ALL') {
       return kits

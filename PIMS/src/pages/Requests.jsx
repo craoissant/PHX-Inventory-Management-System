@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
+import { useApiQuery } from '../lib/useApiQuery'
 import './Requests.css'
 
 function getAssetDisplayName(asset) {
@@ -29,9 +31,12 @@ function dateEndIso(value) {
 }
 
 export default function Requests() {
-  const [assets, setAssets] = useState([])
-  const [kits, setKits] = useState([])
-  const [currentPerson, setCurrentPerson] = useState(null)
+  const assetsQuery = useApiQuery('/api/assets')
+  const kitsQuery = useApiQuery('/api/kits')
+  const assets = assetsQuery.data ?? []
+  const kits = kitsQuery.data ?? []
+  const loadError = assetsQuery.error?.message || kitsQuery.error?.message
+  const { pimsUser: currentPerson } = useAuth()
   const [selectedAssets, setSelectedAssets] = useState([])
   const [selectedKitId, setSelectedKitId] = useState('')
   const [assetSearch, setAssetSearch] = useState('')
@@ -39,7 +44,7 @@ export default function Requests() {
   const [neededFrom, setNeededFrom] = useState('')
   const [neededUntil, setNeededUntil] = useState('')
   const [creating, setCreating] = useState(false)
-  const [refreshing, setRefreshing] = useState(true)
+  const refreshing = assetsQuery.isFetching || kitsQuery.isFetching
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
@@ -78,29 +83,13 @@ export default function Requests() {
   }, [availableAssets, assetSearch])
 
 
-
   async function loadData() {
-    setRefreshing(true)
     setError('')
-    try {
-      const [person, assets, kits] = await Promise.all([
-        apiFetch('/api/auth/me'),
-        apiFetch('/api/assets'),
-        apiFetch('/api/kits'),
-      ])
-      setCurrentPerson(person)
-      setAssets(assets)
-      setKits(kits)
-    } catch (error) {
-      setError(error.message || 'Unable to load equipment.')
-    } finally {
-      setRefreshing(false)
-    }
+    await Promise.all([
+      assetsQuery.refetch({ cancelRefetch: false }),
+      kitsQuery.refetch({ cancelRefetch: false }),
+    ])
   }
-
-  useEffect(() => {
-    loadData()
-  }, [])
 
   function handleKitChange(kitId) {
     setSelectedKitId(kitId)
@@ -228,9 +217,9 @@ export default function Requests() {
         </div>
       </header>
 
-      {error && (
+      {(error || loadError) && (
         <div className="request-message request-message-error" role="alert">
-          {error}
+          {error || loadError}
         </div>
       )}
 

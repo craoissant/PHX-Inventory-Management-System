@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { Outlet } from 'react-router-dom'
 import Sidebar from '../components/Sidebar'
 import Header from '../components/Header'
@@ -11,7 +12,9 @@ function AppLayout() {
         <Header />
 
         <main className="page-content">
-          <Outlet />
+          <Suspense fallback={<p className="dashboard-state" role="status">Loading page…</p>}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
     </div>

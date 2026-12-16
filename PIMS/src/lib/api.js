@@ -1,21 +1,16 @@
 
 import { supabase } from './supabase'
+import { invalidateAfterWrite } from './queryClient'
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 
-export async function apiFetch(path, options = {}) {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession()
+export async function apiFetch(path, { accessToken, ...options } = {}) {
+  const token = accessToken ?? (await supabase.auth.getSession()).data.session?.access_token
+  const headers = new Headers(options.headers)
 
-  const headers = {
-    ...(options.headers || {}),
-  }
-
-  if (session?.access_token) {
-    headers.Authorization = `Bearer ${session.access_token}`
-  }
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  options.signal?.throwIfAborted()
 
   const url = `${API_BASE_URL}${path}`
 
@@ -27,6 +22,7 @@ export async function apiFetch(path, options = {}) {
       headers,
     })
   } catch (error) {
+    if (options.signal?.aborted) throw error
     console.error('Network error:', {
       url,
       message: error.message,
@@ -49,5 +45,7 @@ export async function apiFetch(path, options = {}) {
     )
   }
 
+  const method = options.method?.toUpperCase() ?? 'GET'
+  if (method !== 'GET' && method !== 'HEAD') invalidateAfterWrite(path)
   return response.json()
 }

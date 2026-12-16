@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiFetch } from '../lib/api'
+import { useApiQuery } from '../lib/useApiQuery'
 import './Assets.css'
 
 const STATUS_OPTIONS = [
@@ -46,9 +46,10 @@ function formatKit(kit) {
 function Assets() {
   const navigate = useNavigate()
 
-  const [assets, setAssets] = useState([])
-  const [teams, setTeams] = useState([])
-  const [kits, setKits] = useState([])
+  const inventory = useApiQuery('/api/assets')
+  const kitQuery = useApiQuery('/api/kits')
+  const assets = inventory.data ?? []
+  const kits = kitQuery.data ?? []
 
   const [search, setSearch] = useState('')
   const [teamFilter, setTeamFilter] = useState('ALL')
@@ -59,50 +60,11 @@ function Assets() {
   const [sortField, setSortField] = useState('asset_code')
   const [sortDirection, setSortDirection] = useState('asc')
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-
-  useEffect(() => {
-    async function fetchData() {
-  setLoading(true)
-  setError(null)
-
-  try {
-    const [assetData, kitData] = await Promise.all([
-      apiFetch('/api/assets'),
-      apiFetch('/api/kits'),
-    ])
-
-    const uniqueTeams = Array.from(
-      new Map(
-        assetData
-          .filter((asset) => asset.team_id)
-          .map((asset) => [
-            asset.team_id,
-            {
-              team_id: asset.team_id,
-              team_code: asset.team_code,
-              team_name: asset.team_name,
-            },
-          ])
-      ).values()
-    ).sort((a, b) =>
-      a.team_code.localeCompare(b.team_code)
-    )
-
-    setAssets(assetData ?? [])
-    setTeams(uniqueTeams)
-    setKits(kitData ?? [])
-  } catch (error) {
-    console.error('Error fetching assets:', error)
-    setError(error.message)
-  } finally {
-    setLoading(false)
-  }
-}
-
-    fetchData()
-  }, [])
+  const loading = inventory.isPending || kitQuery.isPending
+  const error = inventory.error?.message || kitQuery.error?.message
+  const teams = useMemo(() => Array.from(
+    new Map(assets.filter((asset) => asset.team_id).map((asset) => [asset.team_id, asset])).values()
+  ).sort((first, second) => first.team_code.localeCompare(second.team_code)), [assets])
 
   const assetTypes = useMemo(() => {
     return [

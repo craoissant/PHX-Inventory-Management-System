@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { apiFetch } from '../lib/api'
+import { useApiQuery } from '../lib/useApiQuery'
 
 function formatStatus(status) {
   if (!status) return '—'
@@ -34,64 +33,21 @@ function KitDetail() {
   const { kitId } = useParams()
   const navigate = useNavigate()
 
-  const [kit, setKit] = useState(null)
-  const [assets, setAssets] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    loadKit()
-  }, [kitId])
-
-  async function loadKit() {
-    setLoading(true)
-    setError('')
-
-    try {
-      const data = await apiFetch(`/api/kits/${kitId}`)
-
-      setKit({
-        ...data,
-        team: {
-          team_id: data.team_id,
-          team_code: data.team_code,
-          team_name: data.team_name,
-        },
-        assigned_person: data.assigned_person_id
-          ? {
-              person_id: data.assigned_person_id,
-              first_name: data.assigned_person_name?.split(' ')[0] ?? '',
-              last_name: data.assigned_person_name?.split(' ').slice(1).join(' ') ?? '',
-            }
-          : null,
-      })
-
-      setAssets(
-        (data.assets ?? []).map((asset) => ({
-          ...asset,
-          responsible_person: asset.responsible_person_id
-            ? {
-                person_id: asset.responsible_person_id,
-                first_name: asset.responsible_person_name?.split(' ')[0] ?? '',
-                last_name: asset.responsible_person_name?.split(' ').slice(1).join(' ') ?? '',
-              }
-            : null,
-          current_possession: asset.current_possession_id
-            ? {
-                person_id: asset.current_possession_id,
-                first_name: asset.current_possession_name?.split(' ')[0] ?? '',
-                last_name: asset.current_possession_name?.split(' ').slice(1).join(' ') ?? '',
-              }
-            : null,
-        }))
-      )
-    } catch (error) {
-      console.error('Error loading kit:', error)
-      setError(error.message || 'Unable to load kit.')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const query = useApiQuery(`/api/kits/${kitId}`)
+  const data = query.data
+  const loading = query.isPending
+  const error = query.error?.message
+  const loadKit = () => query.refetch()
+  const kit = data ? {
+    ...data,
+    team: { team_id: data.team_id, team_code: data.team_code, team_name: data.team_name },
+    assigned_person: data.assigned_person_id ? { first_name: data.assigned_person_name } : null,
+  } : null
+  const assets = (data?.assets ?? []).map((asset) => ({
+    ...asset,
+    responsible_person: asset.responsible_person_id ? { first_name: asset.responsible_person_name } : null,
+    current_possession: asset.current_possession_id ? { first_name: asset.current_possession_name } : null,
+  }))
 
   if (loading) {
     return (

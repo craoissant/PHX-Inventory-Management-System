@@ -1,9 +1,8 @@
 
-import { useEffect, useState } from 'react'
-import { NavLink, useLocation } from 'react-router-dom'
+import { NavLink } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
-import { canReviewRequests, hasRequestCheckout } from '../lib/requestReview'
-import { apiFetch } from '../lib/api'
+import { canReviewRequests } from '../lib/requestReview'
+import { useApiQuery } from '../lib/useApiQuery'
 
 const sections = [
   {
@@ -35,36 +34,13 @@ const sections = [
 
 function Sidebar() {
   const { pimsUser } = useAuth()
-  const { pathname } = useLocation()
-  const personId = pimsUser?.person_id
   const reviewer = canReviewRequests(pimsUser)
-  const [checkoutPersonId, setCheckoutPersonId] = useState(null)
-
-  useEffect(() => {
-    if (!personId || reviewer) return
-    let active = true
-    async function checkAccess() {
-      try {
-        const requests = await apiFetch('/api/requests')
-        if (active) {
-          setCheckoutPersonId(requests.some((request) => hasRequestCheckout(request, personId)) ? personId : null)
-        }
-      } catch {
-        // Keep the last known result during a connectivity interruption.
-      }
-    }
-
-    checkAccess()
-    const timer = window.setInterval(checkAccess, 60000)
-    window.addEventListener('focus', checkAccess)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-      window.removeEventListener('focus', checkAccess)
-    }
-  }, [pathname, personId, reviewer])
-
-  const showCheckout = reviewer || (personId && checkoutPersonId === personId)
+  const summary = useApiQuery('/api/requests/action-summary', {
+    enabled: Boolean(pimsUser) && !reviewer,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: 'always',
+  })
+  const showCheckout = reviewer || Boolean(summary.data?.has_checkout_actions)
 
   return (
     <aside className="sidebar">

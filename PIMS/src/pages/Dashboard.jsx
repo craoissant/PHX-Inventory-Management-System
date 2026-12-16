@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
-import { canReviewRequests, getApprovalQueues } from '../lib/requestReview'
+import { canReviewRequests } from '../lib/requestReview'
 import { supabase } from '../lib/supabase'
 
 const STATUS_ORDER = [
@@ -89,12 +89,12 @@ function getMovementDescription(movement) {
   }
 }
 
-function RequestQueue({ title, requests, emptyMessage }) {
+function RequestQueue({ title, requests, count, emptyMessage }) {
   return (
     <section className="dashboard-card">
       <div className="dashboard-card-header">
         <h2>{title}</h2>
-        <span className="dashboard-queue-count">{requests.length}</span>
+        <span className="dashboard-queue-count">{count}</span>
       </div>
       {requests.length === 0 ? (
         <p className="dashboard-empty">{emptyMessage}</p>
@@ -135,8 +135,8 @@ function DashboardRequestLinks({ reviewCount }) {
   )
 }
 
-function ManagerDashboard({ person }) {
-  const [requests, setRequests] = useState([])
+function ManagerDashboard() {
+  const [summary, setSummary] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [refreshCount, setRefreshCount] = useState(0)
@@ -148,8 +148,8 @@ function ManagerDashboard({ person }) {
       setLoading(true)
       setError('')
       try {
-        const data = await apiFetch('/api/requests', { signal: controller.signal })
-        if (!controller.signal.aborted) setRequests(data)
+        const data = await apiFetch('/api/requests/dashboard-summary', { signal: controller.signal })
+        if (!controller.signal.aborted) setSummary(data)
       } catch {
         if (!controller.signal.aborted) setError('Unable to load requests. Try refreshing.')
       } finally {
@@ -161,10 +161,6 @@ function ManagerDashboard({ person }) {
     return () => controller.abort()
   }, [refreshCount])
 
-  const queues = getApprovalQueues(person, requests)
-  const reviewCount = new Set(
-    [...queues.pending, ...queues.returns].map((request) => request.request_id)
-  ).size
 
   return (
     <div className="dashboard-page">
@@ -180,9 +176,9 @@ function ManagerDashboard({ person }) {
         </button>
       </div>
 
-      <DashboardRequestLinks reviewCount={reviewCount} />
+      <DashboardRequestLinks reviewCount={summary?.review_count ?? 0} />
 
-      {loading ? (
+      {loading && !summary ? (
         <div className="dashboard-state" role="status">Loading requests…</div>
       ) : error ? (
         <div className="dashboard-state dashboard-error" role="alert">{error}</div>
@@ -190,16 +186,18 @@ function ManagerDashboard({ person }) {
         <div className="dashboard-grid">
           <RequestQueue
             title="Requests pending"
-            requests={requests.filter((request) => request.status === 'PENDING')}
+            requests={summary.pending.items}
+            count={summary.pending.count}
             emptyMessage="No pending requests."
           />
           <RequestQueue
             title="Requests approved"
-            requests={requests.filter((request) => request.status === 'APPROVED')}
+            requests={summary.approved.items}
+            count={summary.approved.count}
             emptyMessage="No approved requests."
           />
           <p className="dashboard-subtitle dashboard-card-wide">
-            Total requests: {requests.length}
+            Total requests: {summary.total}
           </p>
         </div>
       )}
@@ -215,13 +213,12 @@ export default function Dashboard() {
   const { pimsUser } = useAuth()
 
   return canReviewRequests(pimsUser)
-    ? <ManagerDashboard key={pimsUser.person_id} person={pimsUser} />
+    ? <ManagerDashboard key={pimsUser.person_id} />
     : <InventoryDashboard />
 }
 
 function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
-  const [assets, setAssets] = useState([])
-  const [kits, setKits] = useState([])
+  const [inventory, setInventory] = useState(null)
   const [requests, setRequests] = useState([])
   const [movements, setMovements] = useState([])
 
@@ -235,66 +232,19 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
       setError('')
 
       const [
-        assetsResult,
-        kitsResult,
+        inventoryResult,
         requestsResult,
         movementsResult,
       ] = await Promise.all([
-        supabase
-          .from('assets')
-          .select(`
-            asset_id,
-            asset_code,
-            name,
-            make,
-            model,
-            asset_type,
-            status,
-            team_id,
-            kit_id,
-            responsible_person_id,
-            current_possession_id
-          `)
-          .order('asset_code', {
-            ascending: true,
-          }),
-
-        supabase
-          .from('kits')
-          .select(`
-            kit_id,
-            kit_code,
-            kit_name,
-            team_id,
-            assigned_person_id,
-            is_general,
-            active,
-            team:teams!kits_team_id_fkey (
-              team_id,
-              team_code,
-              team_name
-            ),
-            assigned_person:people!kits_assigned_person_id_fkey (
-              person_id,
-              first_name,
-              last_name
-            )
-          `)
-          .eq('active', true)
-          .order('kit_code', {
-            ascending: true,
-          }),
+        supabase.rpc('dashboard_inventory_summary'),
 
         embedded ? { data: [] } : supabase
           .from('requests')
           .select(`
             request_id,
-            requested_by,
             status,
             purpose,
             created_at,
-            needed_from,
-            needed_until,
             requester:people!requests_requested_by_fkey (
               person_id,
               first_name,
@@ -308,55 +258,13 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
         supabase
           .from('asset_movements')
           .select(`
-            movement_id,
-            asset_id,
-            movement_type,
-            from_kit_id,
-            to_kit_id,
-            from_possession_id,
-            to_possession_id,
-            from_status,
-            to_status,
-            reason,
-            performed_by,
-            notes,
-            created_at,
-
-            asset:assets!asset_movements_asset_id_fkey (
-              asset_id,
-              asset_code,
-              name,
-              make,
-              model
-            ),
-
-            from_kit:kits!asset_movements_from_kit_id_fkey (
-              kit_id,
-              kit_code
-            ),
-
-            to_kit:kits!asset_movements_to_kit_id_fkey (
-              kit_id,
-              kit_code
-            ),
-
-            from_possession:people!asset_movements_from_possession_id_fkey (
-              person_id,
-              first_name,
-              last_name
-            ),
-
-            to_possession:people!asset_movements_to_possession_id_fkey (
-              person_id,
-              first_name,
-              last_name
-            ),
-
-            performed_by_person:people!asset_movements_performed_by_fkey (
-              person_id,
-              first_name,
-              last_name
-            )
+            movement_id, movement_type, from_status, to_status, notes, created_at,
+            asset:assets!asset_movements_asset_id_fkey (asset_code, name),
+            from_kit:kits!asset_movements_from_kit_id_fkey (kit_code),
+            to_kit:kits!asset_movements_to_kit_id_fkey (kit_code),
+            from_possession:people!asset_movements_from_possession_id_fkey (first_name, last_name),
+            to_possession:people!asset_movements_to_possession_id_fkey (first_name, last_name),
+            performed_by_person:people!asset_movements_performed_by_fkey (first_name, last_name)
           `)
           .order('created_at', {
             ascending: false,
@@ -364,12 +272,8 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
           .limit(10),
       ])
 
-      if (assetsResult.error) {
-        throw assetsResult.error
-      }
-
-      if (kitsResult.error) {
-        throw kitsResult.error
+      if (inventoryResult.error) {
+        throw inventoryResult.error
       }
 
       if (requestsResult.error) {
@@ -380,8 +284,7 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
         throw movementsResult.error
       }
 
-      setAssets(assetsResult.data ?? [])
-      setKits(kitsResult.data ?? [])
+      setInventory(inventoryResult.data)
       setRequests(requestsResult.data ?? [])
       setMovements(movementsResult.data ?? [])
     } catch (loadError) {
@@ -404,42 +307,12 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
     loadDashboard()
   }, [refreshCount, embedded])
 
-  const totalAssets = assets.length
-
-  const statusCounts = STATUS_ORDER.reduce(
-    (counts, status) => {
-      counts[status] = assets.filter(
-        (asset) => asset.status === status
-      ).length
-
-      return counts
-    },
-    {}
-  )
-
-  const attentionCount =
-    (statusCounts.DAMAGED || 0) +
-    (statusCounts.MISSING || 0) +
-    (statusCounts.LOST || 0) +
-    (statusCounts.IN_SERVICE || 0)
-
-  const phxAssets = assets.filter(
-    (asset) =>
-      kits.some(
-        (kit) =>
-          kit.team?.team_code === 'PHX' &&
-          kit.kit_id === asset.kit_id
-      )
-  ).length
-
-  const mgxAssets = assets.filter(
-    (asset) =>
-      kits.some(
-        (kit) =>
-          kit.team?.team_code === 'MGX' &&
-          kit.kit_id === asset.kit_id
-      )
-  ).length
+  const totalAssets = inventory?.total_assets ?? 0
+  const statusCounts = inventory?.status_counts ?? {}
+  const attentionCount = ['DAMAGED', 'MISSING', 'LOST', 'IN_SERVICE']
+    .reduce((count, status) => count + (statusCounts[status] ?? 0), 0)
+  const phxAssets = inventory?.team_counts?.PHX ?? 0
+  const mgxAssets = inventory?.team_counts?.MGX ?? 0
 
   const pendingRequests = requests.filter(
     (request) =>
@@ -451,15 +324,9 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
       request.status === 'APPROVED'
   )
 
-  const activeKits = kits.length
-
-  const generalKits = kits.filter(
-    (kit) => kit.is_general
-  ).length
-
-  const individualKits = kits.filter(
-    (kit) => !kit.is_general
-  ).length
+  const activeKits = inventory?.active_kits ?? 0
+  const generalKits = inventory?.general_kits ?? 0
+  const individualKits = inventory?.individual_kits ?? 0
 
   if (loading) {
     return (

@@ -1,5 +1,8 @@
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.auth import get_current_user
 from app.database import get_connection
@@ -227,176 +230,149 @@ def _apply_item_decision(
 # GET ALL REQUESTS
 # ============================================================
 
-@router.get("", response_model=list[RequestDetailResponse])
-def get_requests(
-    current_user=Depends(get_current_user),
-):
-    person_id = current_user["person_id"]
-    system_role = current_user["system_role"]
+REQUEST_SELECT = """
+SELECT
+    r.request_id,
+    r.requested_by,
+    p.first_name,
+    p.last_name,
+    r.status,
+    r.purpose,
+    r.needed_from,
+    r.needed_until,
+    r.request_type,
+    r.requested_kit_id,
+    r.decided_by,
+    r.decided_at,
+    r.decision_notes,
+    r.created_at,
+    r.updated_at
+FROM requests r
+JOIN people p
+    ON p.person_id = r.requested_by
+"""
+REQUEST_ITEM_SELECT = """
+SELECT
+    ri.request_id,
+    ri.request_item_id,
+    ri.asset_id,
+    a.asset_code,
+    a.name,
+    ri.item_status,
+    ri.notes,
+    ri.taken_at,
+    ri.taken_verified_by,
+    ri.taken_verified_at,
+    ri.returned_at,
+    ri.return_verified_by,
+    ri.return_verified_at,
+    ri.approval_status,
+    ri.approved_by,
+    ri.approved_at,
+    ri.decision_notes,
+    a.responsible_person_id,
+    CONCAT(
+        rp.first_name,
+        ' ',
+        rp.last_name
+    ) AS responsible_person_name,
+    COALESCE(k.is_general, FALSE) AS is_general_kit
+FROM request_items ri
+JOIN assets a
+    ON a.asset_id = ri.asset_id
+LEFT JOIN kits k ON k.kit_id = a.kit_id
+LEFT JOIN people rp
+    ON rp.person_id = a.responsible_person_id
+"""
+
+OWN_REQUEST = "r.requested_by = %(person)s"
+MANAGER_VISIBILITY = """
+r.requested_by = %(person)s
+    OR EXISTS (
+        SELECT 1
+        FROM request_items ri
+        JOIN assets a
+            ON a.asset_id = ri.asset_id
+        LEFT JOIN kits k
+            ON k.kit_id = a.kit_id
+        WHERE ri.request_id = r.request_id
+          AND (
+              a.responsible_person_id = %(person)s
+              OR (
+                  r.status = 'RETURN_PENDING'
+                  AND ri.item_status IN ('RETURNED', 'MISSING')
+                  AND COALESCE(k.is_general, FALSE) = TRUE
+              )
+          )
+    )
+"""
+CHECKOUT_ACTION = """
+EXISTS (
+    SELECT 1 FROM request_items ri JOIN assets a ON a.asset_id = ri.asset_id
+    WHERE ri.request_id = r.request_id AND ri.approval_status = 'APPROVED'
+      AND ((r.status IN ('APPROVED','CHECKED_OUT','RETURN_PENDING') AND ri.item_status = 'REQUESTED')
+        OR (r.status IN ('CHECKED_OUT','RETURN_PENDING') AND ri.item_status = 'TAKEN'))
+)
+"""
+REVIEW_ACTION = """
+r.requested_by <> %(person)s AND EXISTS (
+    SELECT 1 FROM request_items ri
+    JOIN assets a ON a.asset_id = ri.asset_id
+    LEFT JOIN kits k ON k.kit_id = a.kit_id
+    WHERE ri.request_id = r.request_id AND (
+        (r.status = 'PENDING' AND ri.approval_status = 'PENDING'
+         AND (%(elevated)s OR a.responsible_person_id = %(person)s))
+        OR
+        (r.status = 'RETURN_PENDING' AND ri.approval_status = 'APPROVED'
+         AND ri.item_status IN ('RETURNED', 'MISSING')
+         AND (%(elevated)s OR a.responsible_person_id = %(person)s OR COALESCE(k.is_general, FALSE)))
+    )
+)
+"""
+
+
+def _request_visibility(person):
+    role = person["system_role"]
+    if role == "USER":
+        return OWN_REQUEST
+    if role == "MANAGER":
+        return MANAGER_VISIBILITY
+    if role in {"ADMIN", "DEVELOPER"}:
+        return "TRUE"
+    raise HTTPException(403, "Invalid system role")
+
+
+def _read_requests(person, condition, *, limit=None, before_created_at=None, before_id=None):
+    params = {
+        "person": person["person_id"],
+        "elevated": person["system_role"] in {"ADMIN", "DEVELOPER"},
+    }
+    paging = ""
+    if limit is not None:
+        if (before_created_at is None) != (before_id is None):
+            raise HTTPException(422, "Both cursor fields are required")
+        if before_id is not None:
+            condition = f"({condition}) AND (r.created_at, r.request_id) < (%(before_time)s, %(before_id)s)"
+            params.update(before_time=before_created_at, before_id=before_id)
+        paging = ", r.request_id DESC LIMIT %(limit)s"
+        params["limit"] = limit
 
     with get_connection() as connection:
         with connection.cursor() as cursor:
-
-            if system_role in {"ADMIN", "DEVELOPER"}:
-                cursor.execute(
-                    """
-                    SELECT
-                        r.request_id,
-                        r.requested_by,
-                        p.first_name,
-                        p.last_name,
-                        r.status,
-                        r.purpose,
-                        r.needed_from,
-                        r.needed_until,
-                        r.request_type,
-                        r.requested_kit_id,
-                        r.decided_by,
-                        r.decided_at,
-                        r.decision_notes,
-                        r.created_at,
-                        r.updated_at
-                    FROM requests r
-                    JOIN people p
-                        ON p.person_id = r.requested_by
-                    ORDER BY r.created_at DESC
-                    """
-                )
-
-            elif system_role == "USER":
-                cursor.execute(
-                    """
-                    SELECT
-                        r.request_id,
-                        r.requested_by,
-                        p.first_name,
-                        p.last_name,
-                        r.status,
-                        r.purpose,
-                        r.needed_from,
-                        r.needed_until,
-                        r.request_type,
-                        r.requested_kit_id,
-                        r.decided_by,
-                        r.decided_at,
-                        r.decision_notes,
-                        r.created_at,
-                        r.updated_at
-                    FROM requests r
-                    JOIN people p
-                        ON p.person_id = r.requested_by
-                    WHERE r.requested_by = %s
-                    ORDER BY r.created_at DESC
-                    """,
-                    (person_id,),
-                )
-
-            elif system_role == "MANAGER":
-                cursor.execute(
-                    """
-                    SELECT
-                        r.request_id,
-                        r.requested_by,
-                        p.first_name,
-                        p.last_name,
-                        r.status,
-                        r.purpose,
-                        r.needed_from,
-                        r.needed_until,
-                        r.request_type,
-                        r.requested_kit_id,
-                        r.decided_by,
-                        r.decided_at,
-                        r.decision_notes,
-                        r.created_at,
-                        r.updated_at
-                    FROM requests r
-                    JOIN people p
-                        ON p.person_id = r.requested_by
-                    WHERE
-                        r.requested_by = %s
-                        OR EXISTS (
-                            SELECT 1
-                            FROM request_items ri
-                            JOIN assets a
-                                ON a.asset_id = ri.asset_id
-                            LEFT JOIN kits k
-                                ON k.kit_id = a.kit_id
-                            WHERE ri.request_id = r.request_id
-                              AND (
-                                  a.responsible_person_id = %s
-                                  OR (
-                                      r.status = 'RETURN_PENDING'
-                                      AND ri.item_status IN ('RETURNED', 'MISSING')
-                                      AND COALESCE(k.is_general, FALSE) = TRUE
-                                  )
-                              )
-                        )
-                    ORDER BY r.created_at DESC
-                    """,
-                    (
-                        person_id,
-                        person_id,
-                    ),
-                )
-
-            else:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Invalid system role",
-                )
-
+            # Conditions and ordering are module-owned SQL. All values are bound.
+            cursor.execute(
+                REQUEST_SELECT + f" WHERE {condition} ORDER BY r.created_at DESC" + paging,
+                params,
+            )
             request_rows = cursor.fetchall()
-
             if not request_rows:
                 return []
-
-            request_ids = [row[0] for row in request_rows]
-
-            placeholders = ", ".join(
-                ["%s"] * len(request_ids)
-            )
-
             cursor.execute(
-                f"""
-                SELECT
-                    ri.request_id,
-                    ri.request_item_id,
-                    ri.asset_id,
-                    a.asset_code,
-                    a.name,
-                    ri.item_status,
-                    ri.notes,
-                    ri.taken_at,
-                    ri.taken_verified_by,
-                    ri.taken_verified_at,
-                    ri.returned_at,
-                    ri.return_verified_by,
-                    ri.return_verified_at,
-                    ri.approval_status,
-                    ri.approved_by,
-                    ri.approved_at,
-                    ri.decision_notes,
-                    a.responsible_person_id,
-                    CONCAT(
-                        rp.first_name,
-                        ' ',
-                        rp.last_name
-                    ) AS responsible_person_name,
-                    COALESCE(k.is_general, FALSE) AS is_general_kit
-                FROM request_items ri
-                JOIN assets a
-                    ON a.asset_id = ri.asset_id
-                LEFT JOIN kits k ON k.kit_id = a.kit_id
-                LEFT JOIN people rp
-                    ON rp.person_id = a.responsible_person_id
-                WHERE ri.request_id IN ({placeholders})
-                ORDER BY ri.request_id, a.asset_code
-                """,
-                tuple(request_ids),
+                REQUEST_ITEM_SELECT + " WHERE ri.request_id = ANY(%s) ORDER BY ri.request_id, a.asset_code",
+                ([row[0] for row in request_rows],),
             )
-
             item_rows = cursor.fetchall()
+
 
     items_by_request = {}
 
@@ -455,6 +431,103 @@ def get_requests(
 # ============================================================
 # GET REQUEST DETAIL
 # ============================================================
+
+@router.get("", response_model=list[RequestDetailResponse])
+def get_requests(current_user=Depends(get_current_user)):
+    return _read_requests(current_user, _request_visibility(current_user))
+
+
+@router.get("/action-summary")
+def action_summary(current_user=Depends(get_current_user)):
+    _request_visibility(current_user)
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT EXISTS (SELECT 1 FROM requests r JOIN people p ON p.person_id = r.requested_by "
+                + f"WHERE {OWN_REQUEST} AND {CHECKOUT_ACTION})",
+                {"person": current_user["person_id"]},
+            )
+            return {"has_checkout_actions": cursor.fetchone()[0]}
+
+
+@router.get("/my-actions", response_model=list[RequestDetailResponse])
+def my_actions(current_user=Depends(get_current_user)):
+    _request_visibility(current_user)
+    return _read_requests(current_user, f"{OWN_REQUEST} AND {CHECKOUT_ACTION}")
+
+
+@router.get("/review-queue", response_model=list[RequestDetailResponse])
+def review_queue(current_user=Depends(get_current_user)):
+    if current_user["system_role"] == "USER":
+        raise HTTPException(403, "Review access required")
+    visibility = _request_visibility(current_user)
+    return _read_requests(current_user, f"({visibility}) AND ({REVIEW_ACTION})")
+
+
+@router.get("/history")
+def request_history(
+    limit: int = Query(15, ge=1, le=100),
+    before_created_at: datetime | None = None,
+    before_id: UUID | None = None,
+    current_user=Depends(get_current_user),
+):
+    _request_visibility(current_user)
+    items = _read_requests(
+        current_user, OWN_REQUEST, limit=limit + 1,
+        before_created_at=before_created_at, before_id=before_id,
+    )
+    visible = items[:limit]
+    next_cursor = None
+    if len(items) > limit:
+        last = visible[-1]
+        next_cursor = {"before_created_at": last.created_at, "before_id": last.request_id}
+    return {"items": visible, "next_cursor": next_cursor}
+
+
+@router.get("/dashboard-summary")
+def dashboard_summary(current_user=Depends(get_current_user)):
+    if current_user["system_role"] == "USER":
+        raise HTTPException(403, "Review access required")
+    visibility = _request_visibility(current_user)
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                WITH visible AS (
+                    SELECT r.request_id, r.status, r.purpose, r.created_at,
+                           p.first_name || ' ' || p.last_name AS requester_name,
+                           ({REVIEW_ACTION}) AS actionable,
+                           row_number() OVER (
+                               PARTITION BY r.status ORDER BY r.created_at DESC, r.request_id DESC
+                           ) AS position
+                    FROM requests r JOIN people p ON p.person_id = r.requested_by
+                    WHERE {visibility}
+                )
+                SELECT COUNT(*), COUNT(*) FILTER (WHERE actionable),
+                       COUNT(*) FILTER (WHERE status = 'PENDING'),
+                       COUNT(*) FILTER (WHERE status = 'APPROVED'),
+                       COALESCE(jsonb_agg(
+                           jsonb_build_object('request_id', request_id, 'requester_name', requester_name,
+                                              'purpose', purpose, 'created_at', created_at)
+                           ORDER BY created_at DESC, request_id DESC
+                       ) FILTER (WHERE status = 'PENDING' AND position <= 5), '[]'::jsonb),
+                       COALESCE(jsonb_agg(
+                           jsonb_build_object('request_id', request_id, 'requester_name', requester_name,
+                                              'purpose', purpose, 'created_at', created_at)
+                           ORDER BY created_at DESC, request_id DESC
+                       ) FILTER (WHERE status = 'APPROVED' AND position <= 5), '[]'::jsonb)
+                FROM visible
+                """,
+                {"person": current_user["person_id"],
+                 "elevated": current_user["system_role"] in {"ADMIN", "DEVELOPER"}},
+            )
+            total, review_count, pending_count, approved_count, pending, approved = cursor.fetchone()
+    return {
+        "total": total, "review_count": review_count,
+        "pending": {"count": pending_count, "items": pending},
+        "approved": {"count": approved_count, "items": approved},
+    }
+
 
 @router.get("/{request_id}")
 def get_request(

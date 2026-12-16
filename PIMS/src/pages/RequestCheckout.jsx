@@ -13,7 +13,7 @@ export default function RequestCheckout({ person }) {
 
   async function loadRequests() {
     try {
-      const data = await apiFetch('/api/requests')
+      const data = await apiFetch('/api/requests/my-actions')
       setRequests(data.filter((request) => hasRequestCheckout(request, person.person_id)))
     } catch (err) {
       setError(err.message)

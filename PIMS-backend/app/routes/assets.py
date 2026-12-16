@@ -1,5 +1,7 @@
 
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from uuid import UUID
 
 from app.database import get_connection
@@ -20,72 +22,83 @@ router = APIRouter(
 )
 
 
+ASSET_SELECT = """
+SELECT
+    a.asset_id,
+    a.asset_code,
+    a.name,
+    a.make,
+    a.model,
+    a.asset_type,
+    a.serial_number,
+    a.team_id,
+    t.team_code,
+    t.team_name,
+    a.kit_id,
+    k.kit_code,
+    k.kit_name,
+    a.responsible_person_id,
+    CONCAT(rp.first_name, ' ', rp.last_name),
+    a.current_possession_id,
+    CONCAT(cp.first_name, ' ', cp.last_name),
+    a.status,
+    a.notes,
+    a.updated_at
+FROM assets a
+JOIN teams t
+    ON t.team_id = a.team_id
+JOIN kits k
+    ON k.kit_id = a.kit_id
+LEFT JOIN people rp
+    ON rp.person_id = a.responsible_person_id
+LEFT JOIN people cp
+    ON cp.person_id = a.current_possession_id
+"""
+
+
+def _asset_response(row):
+    return AssetResponse(
+        asset_id=row[0],
+        asset_code=row[1],
+        name=row[2],
+        make=row[3],
+        model=row[4],
+        asset_type=row[5],
+        serial_number=row[6],
+        team_id=row[7],
+        team_code=row[8],
+        team_name=row[9],
+        kit_id=row[10],
+        kit_code=row[11],
+        kit_name=row[12],
+        responsible_person_id=row[13],
+        responsible_person_name=row[14],
+        current_possession_id=row[15],
+        current_possession_name=row[16],
+        status=row[17],
+        notes=row[18],
+        updated_at=row[19],
+    )
+
+
 @router.get("", response_model=list[AssetResponse])
 def get_assets(current_user=Depends(get_current_user)):
     with get_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT
-                    a.asset_id,
-                    a.asset_code,
-                    a.name,
-                    a.make,
-                    a.model,
-                    a.asset_type,
-                    a.serial_number,
-                    a.team_id,
-                    t.team_code,
-                    t.team_name,
-                    a.kit_id,
-                    k.kit_code,
-                    k.kit_name,
-                    a.responsible_person_id,
-                    CONCAT(rp.first_name, ' ', rp.last_name),
-                    a.current_possession_id,
-                    CONCAT(cp.first_name, ' ', cp.last_name),
-                    a.status,
-                    a.notes,
-                    a.updated_at
-                FROM assets a
-                JOIN teams t
-                    ON t.team_id = a.team_id
-                JOIN kits k
-                    ON k.kit_id = a.kit_id
-                LEFT JOIN people rp
-                    ON rp.person_id = a.responsible_person_id
-                LEFT JOIN people cp
-                    ON cp.person_id = a.current_possession_id
-                ORDER BY a.asset_code
-                """
-            )
+            cursor.execute(ASSET_SELECT + " ORDER BY a.asset_code")
             rows = cursor.fetchall()
+    return [_asset_response(row) for row in rows]
 
-    return [
-        AssetResponse(
-            asset_id=row[0],
-            asset_code=row[1],
-            name=row[2],
-            make=row[3],
-            model=row[4],
-            asset_type=row[5],
-            serial_number=row[6],
-            team_id=row[7],
-            team_code=row[8],
-            team_name=row[9],
-            kit_id=row[10],
-            kit_code=row[11],
-            kit_name=row[12],
-            responsible_person_id=row[13],
-            responsible_person_name=row[14],
-            current_possession_id=row[15],
-            current_possession_name=row[16],
-            status=row[17],
-            notes=row[18],
-            updated_at=row[19],
-        )
-        for row in rows
-    ]
+
+@router.get("/{asset_id}", response_model=AssetResponse)
+def get_asset(asset_id: UUID, current_user=Depends(get_current_user)):
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(ASSET_SELECT + " WHERE a.asset_id = %s", (asset_id,))
+            row = cursor.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return _asset_response(row)
 
 
 @router.get(
@@ -96,6 +109,39 @@ def get_asset_movements(
     asset_id: str,
     current_user=Depends(get_current_user),
 ):
+    return _read_asset_movements(asset_id)
+
+
+@router.get("/{asset_id}/movements/page")
+def get_asset_movement_page(
+    asset_id: UUID,
+    limit: int = Query(25, ge=1, le=100),
+    before_created_at: datetime | None = None,
+    before_id: UUID | None = None,
+    current_user=Depends(get_current_user),
+):
+    if (before_created_at is None) != (before_id is None):
+        raise HTTPException(422, "Both cursor fields are required")
+    movements = _read_asset_movements(asset_id, limit + 1, before_created_at, before_id)
+    visible = movements[:limit]
+    next_cursor = None
+    if len(movements) > limit:
+        last = visible[-1]
+        next_cursor = {"before_created_at": last.created_at, "before_id": last.movement_id}
+    return {"items": visible, "next_cursor": next_cursor}
+
+
+def _read_asset_movements(asset_id, limit=None, before_created_at=None, before_id=None):
+    params = [asset_id]
+    where = ""
+    if before_id is not None:
+        where = " AND (created_at, movement_id) < (%s, %s)"
+        params.extend([before_created_at, before_id])
+    order = " ORDER BY created_at DESC"
+    if limit is not None:
+        order += ", movement_id DESC LIMIT %s"
+        params.append(limit)
+
     with get_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -133,9 +179,8 @@ def get_asset_movements(
                     created_at
                 FROM asset_movements
                 WHERE asset_id = %s
-                ORDER BY created_at DESC
-                """,
-                (asset_id,),
+                """ + where + order,
+                tuple(params),
             )
             rows = cursor.fetchall()
 

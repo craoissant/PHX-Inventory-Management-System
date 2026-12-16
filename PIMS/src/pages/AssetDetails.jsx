@@ -36,47 +36,67 @@ function formatKit(asset) {
 
 export default function AssetDetails() {
   const { assetId } = useParams()
+  return <AssetDetail key={assetId} assetId={assetId} />
+}
+
+function AssetDetail({ assetId }) {
   const navigate = useNavigate()
   const { pimsUser } = useAuth()
 
   const [asset, setAsset] = useState(null)
   const [movements, setMovements] = useState([])
+  const [nextMovement, setNextMovement] = useState(null)
+  const [movementBusy, setMovementBusy] = useState(false)
+  const [movementError, setMovementError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [statusChanged, setStatusChanged] = useState(false)
 
-  async function loadAsset() {
+  async function loadAsset(signal) {
     setLoading(true)
     setError('')
+    setMovementError('')
 
     try {
-      const assets = await apiFetch('/api/assets')
-      const found = (assets ?? []).find(
-        (item) => item.asset_id === assetId
-      )
+      const [found, movementData] = await Promise.all([
+        apiFetch(`/api/assets/${assetId}`, { signal }),
+        apiFetch(`/api/assets/${assetId}/movements/page`, { signal }),
+      ])
 
-      if (!found) {
-        throw new Error('Asset not found.')
-      }
-
-      const movementData = await apiFetch(
-        `/api/assets/${assetId}/movements`
-      )
-
+      if (signal?.aborted) return
       setAsset(found)
-      setMovements(movementData ?? [])
+      setMovements(movementData.items)
+      setNextMovement(movementData.next_cursor)
     } catch (err) {
+      if (signal?.aborted) return
       console.error('Error loading asset:', err)
       setError(err.message || 'Unable to load asset.')
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }
 
   useEffect(() => {
     setStatusChanged(false)
-    loadAsset()
+    const controller = new AbortController()
+    loadAsset(controller.signal)
+    return () => controller.abort()
   }, [assetId])
+
+  async function loadMoreMovements() {
+    setMovementBusy(true)
+    setMovementError('')
+    try {
+      const query = new URLSearchParams(nextMovement)
+      const page = await apiFetch(`/api/assets/${assetId}/movements/page?${query}`)
+      setMovements((items) => [...items, ...page.items])
+      setNextMovement(page.next_cursor)
+    } catch (err) {
+      setMovementError(err.message)
+    } finally {
+      setMovementBusy(false)
+    }
+  }
 
   if (loading) {
     return (
@@ -100,7 +120,7 @@ export default function AssetDetails() {
         <div className="asset-detail-state asset-detail-error">
           <strong>Unable to load asset</strong>
           <span>{error || 'Asset not found.'}</span>
-          <button type="button" onClick={loadAsset}>
+          <button type="button" onClick={() => loadAsset()}>
             Try again
           </button>
         </div>
@@ -231,7 +251,7 @@ export default function AssetDetails() {
             <p className="asset-detail-eyebrow">History</p>
             <h2>Movement history</h2>
           </div>
-          <span>{movements.length} recorded</span>
+          <span>{movements.length} shown</span>
         </div>
 
         {movements.length === 0 ? (
@@ -268,6 +288,13 @@ export default function AssetDetails() {
               </div>
             ))}
           </div>
+        )}
+        {movementError && <p role="alert">{movementError}</p>}
+        {nextMovement && (
+          <button type="button" className="request-button request-button-light"
+            disabled={movementBusy} onClick={loadMoreMovements}>
+            {movementBusy ? 'Loading…' : 'Show more movements'}
+          </button>
         )}
       </section>
 

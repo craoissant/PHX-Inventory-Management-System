@@ -18,14 +18,16 @@ export default function RequestHistory() {
   const [requests, setRequests] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [visibleCount, setVisibleCount] = useState(15)
+  const [nextCursor, setNextCursor] = useState(null)
 
-  async function loadHistory() {
+  async function loadHistory(cursor = null) {
     setBusy(true)
     setError('')
     try {
-      const data = await apiFetch('/api/requests')
-      setRequests(data.filter((request) => request.requested_by === pimsUser?.person_id))
+      const query = cursor ? `?${new URLSearchParams(cursor)}` : ''
+      const data = await apiFetch(`/api/requests/history${query}`)
+      setRequests((current) => cursor ? [...current, ...data.items] : data.items)
+      setNextCursor(data.next_cursor)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -60,14 +62,14 @@ export default function RequestHistory() {
         <div><h1>Request history</h1><p className="requests-subtitle">Review previous requests and item decisions.</p></div>
         <div className="request-header-actions">
           <Link className="request-link-button" to="/requests">New request</Link>
-          <button className="request-button request-button-light" onClick={loadHistory} disabled={busy}>Refresh</button>
+          <button className="request-button request-button-light" onClick={() => loadHistory()} disabled={busy}>Refresh</button>
         </div>
       </header>
       {error && <p className="request-message request-message-error" role="alert">{error}</p>}
       {busy && !requests && <p role="status">Loading request history…</p>}
       {requests?.length === 0 && <p className="request-empty">You haven’t made any requests yet.</p>}
       <div className="request-list">
-        {requests?.slice(0, visibleCount).map((request) => {
+        {requests?.map((request) => {
           const { pickup, returns } = getRequestCheckoutItems(request)
           return (
             <details className="request-history-card" key={request.request_id}>
@@ -101,7 +103,7 @@ export default function RequestHistory() {
           )
         })}
       </div>
-      {requests?.length > visibleCount && <button type="button" className="request-button request-button-light" onClick={() => setVisibleCount((count) => count + 15)}>Show more requests</button>}
+      {nextCursor && <button type="button" className="request-button request-button-light" disabled={busy} onClick={() => loadHistory(nextCursor)}>Show more requests</button>}
     </div>
   )
 }

@@ -136,52 +136,31 @@ def get_kits(current_user=Depends(get_current_user)):
 
             kit_rows = cursor.fetchall()
 
-            kits = []
+            if not kit_rows:
+                return []
 
-            for kit in kit_rows:
-                cursor.execute(
-                    """
-                    SELECT
-                        asset_id,
-                        asset_code,
-                        name,
-                        asset_type,
-                        status
-                    FROM assets
-                    WHERE kit_id = %s
-                    ORDER BY asset_code
-                    """,
-                    (kit[0],),
+            cursor.execute(
+                """
+                SELECT kit_id, asset_id, asset_code, name, asset_type, status
+                FROM assets
+                WHERE kit_id = ANY(%s)
+                ORDER BY kit_id, asset_code
+                """,
+                ([kit[0] for kit in kit_rows],),
+            )
+            assets_by_kit = {}
+            for kit_id, asset_id, code, name, asset_type, status in cursor.fetchall():
+                assets_by_kit.setdefault(kit_id, []).append(
+                    KitAssetResponse(asset_id=asset_id, asset_code=code, name=name,
+                                     asset_type=asset_type, status=status)
                 )
 
-                asset_rows = cursor.fetchall()
-
-                assets = [
-                    KitAssetResponse(
-                        asset_id=row[0],
-                        asset_code=row[1],
-                        name=row[2],
-                        asset_type=row[3],
-                        status=row[4],
-                    )
-                    for row in asset_rows
-                ]
-
-                kits.append(
-                    KitResponse(
-                        kit_id=kit[0],
-                        kit_code=kit[1],
-                        kit_name=kit[2],
-                        is_general=kit[3],
-                        active=kit[4],
-                        team_id=kit[5],
-                        team_code=kit[6],
-                        team_name=kit[7],
-                        assigned_person_id=kit[8],
-                        assigned_person_name=kit[9],
-                        asset_count=kit[10],
-                        assets=assets,
-)
-                )
-
-    return kits
+    return [
+        KitResponse(
+            kit_id=kit[0], kit_code=kit[1], kit_name=kit[2], is_general=kit[3],
+            active=kit[4], team_id=kit[5], team_code=kit[6], team_name=kit[7],
+            assigned_person_id=kit[8], assigned_person_name=kit[9],
+            asset_count=kit[10], assets=assets_by_kit.get(kit[0], []),
+        )
+        for kit in kit_rows
+    ]

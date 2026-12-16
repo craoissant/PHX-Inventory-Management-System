@@ -57,7 +57,7 @@ function ApprovalWorkspace({ currentPerson }) {
     setRefreshing(true)
     setError('')
     try {
-      setRequests(await apiFetch('/api/requests'))
+      setRequests(await apiFetch('/api/requests/review-queue'))
       setBulkDecisionSelections({})
       setVerifyReturnSelections({})
     } catch (err) {

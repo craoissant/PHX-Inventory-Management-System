@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
@@ -12,6 +13,28 @@ function getAssetDisplayName(asset) {
 function getAssetReference(asset) {
   const makeAndModel = [asset?.make, asset?.model].filter(Boolean).join(' ')
   return [asset?.name && asset.asset_code, makeAndModel].filter(Boolean).join(' · ')
+}
+
+function SelectedAsset({ asset, onRemove }) {
+  const name = getAssetDisplayName(asset)
+  const reference = getAssetReference(asset)
+
+  return (
+    <li>
+      <div>
+        <strong>{name}</strong>
+        {reference && <small>{reference}</small>}
+      </div>
+      <button
+        type="button"
+        className="request-link-button"
+        aria-label={`Remove ${name}${reference ? ` · ${reference}` : ''}`}
+        onClick={onRemove}
+      >
+        Remove
+      </button>
+    </li>
+  )
 }
 
 function dateStartIso(value) {
@@ -40,6 +63,9 @@ export default function Requests() {
   const [selectedAssets, setSelectedAssets] = useState([])
   const [selectedKitId, setSelectedKitId] = useState('')
   const [assetSearch, setAssetSearch] = useState('')
+  const [assetType, setAssetType] = useState('')
+  const [kitFilter, setKitFilter] = useState('')
+  const [reviewing, setReviewing] = useState(false)
   const [purpose, setPurpose] = useState('')
   const [neededFrom, setNeededFrom] = useState('')
   const [neededUntil, setNeededUntil] = useState('')
@@ -58,12 +84,49 @@ export default function Requests() {
     )
   }, [assets, currentPerson])
 
+  const assetsById = useMemo(
+    () => new Map(assets.map((asset) => [asset.asset_id, asset])),
+    [assets]
+  )
+
+  const kitAssetCounts = useMemo(() => {
+    const counts = new Map()
+    for (const { kit_id: kitId } of assets) {
+      if (kitId) counts.set(kitId, (counts.get(kitId) ?? 0) + 1)
+    }
+    return counts
+  }, [assets])
+
+  const selectedByKit = new Map()
+  for (const assetId of selectedAssets) {
+    const kitId = assetsById.get(assetId)?.kit_id
+    if (!kitId) continue
+    const kitSelection = selectedByKit.get(kitId) ?? []
+    kitSelection.push(assetId)
+    selectedByKit.set(kitId, kitSelection)
+  }
+
+  const summarizedKits = kits.filter(({ kit_id: kitId }) =>
+    (selectedByKit.get(kitId)?.length ?? 0) > 0.6 * kitAssetCounts.get(kitId)
+  )
+  const summarizedAssetIds = new Set(
+    summarizedKits.flatMap(({ kit_id: kitId }) => selectedByKit.get(kitId))
+  )
+
+  const equipmentTypes = useMemo(
+    () => [...new Set(availableAssets.map((asset) => asset.asset_type).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b)),
+    [availableAssets]
+  )
+
   const filteredAvailableAssets = useMemo(() => {
     const query = assetSearch.trim().toLowerCase()
 
-    if (!query) return availableAssets
-
     return availableAssets.filter((asset) => {
+      if (assetType && asset.asset_type !== assetType) return false
+      if (kitFilter && asset.kit_id !== kitFilter) return false
+      if (!query) return true
+
       const searchable = [
         asset.asset_code,
         asset.name,
@@ -80,7 +143,15 @@ export default function Requests() {
 
       return searchable.includes(query)
     })
-  }, [availableAssets, assetSearch])
+  }, [availableAssets, assetSearch, assetType, kitFilter])
+
+  const hasEquipmentFilters = Boolean(assetSearch || assetType || kitFilter)
+
+  function clearEquipmentFilters() {
+    setAssetSearch('')
+    setAssetType('')
+    setKitFilter('')
+  }
 
 
   async function loadData() {
@@ -173,10 +244,11 @@ export default function Requests() {
 
       setSelectedAssets([])
       setSelectedKitId('')
+      setReviewing(false)
       setPurpose('')
       setNeededFrom('')
       setNeededUntil('')
-      setAssetSearch('')
+      clearEquipmentFilters()
 
       await loadData()
     } catch (err) {
@@ -191,11 +263,15 @@ export default function Requests() {
   }
 
 
+  if (assetsQuery.isPending || kitsQuery.isPending) {
+    return <PageLoading message="Loading request equipment…" />
+  }
+
   return (
     <div className="requests-page my-requests-page">
       <header className="requests-header">
         <div>
-          <p className="eyebrow">Equipment</p>
+          <p className="eyebrow">Asset operations</p>
 
           <h1>Requests</h1>
 
@@ -235,157 +311,269 @@ export default function Requests() {
             <h2 id="new-request-heading">New equipment request</h2>
 
             <p className="request-create-copy">
-              Pick a kit, choose individual equipment, or do both.
+              {reviewing
+                ? 'Step 2 of 2 · Enter your dates and add an optional note.'
+                : 'Step 1 of 2 · Pick a kit, individual equipment, or both.'}
             </p>
 
-            <form className="request-form" onSubmit={handleCreateRequest}>
-              <fieldset>
-                <legend>Equipment</legend>
-                <label className="request-field">
-                  <span>Add a kit</span>
+            <form
+              className="request-form request-step-form"
+              onSubmit={reviewing ? handleCreateRequest : (event) => event.preventDefault()}
+            >
+              {!reviewing && (
+                <div className="request-equipment-step">
+                  <fieldset>
+                    <legend>Equipment</legend>
+                    <label className="request-field">
+                      <span>Add a kit</span>
 
-                  <select
-                    value={selectedKitId}
-                    onChange={(event) =>
-                      handleKitChange(event.target.value)
-                    }
-                  >
-                    <option value="">No kit</option>
-
-                    {kits.map((kit) => (
-                      <option
-                        key={kit.kit_id}
-                        value={kit.kit_id}
+                      <select
+                        value={selectedKitId}
+                        onChange={(event) =>
+                          handleKitChange(event.target.value)
+                        }
                       >
-                        {kit.kit_code} · {kit.kit_name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                        <option value="">No kit</option>
 
-                <label className="request-field">
-                  <span>Add specific equipment</span>
+                        {kits.map((kit) => (
+                          <option
+                            key={kit.kit_id}
+                            value={kit.kit_id}
+                          >
+                            {kit.kit_code} · {kit.kit_name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                  <input
-                    type="search"
-                    value={assetSearch}
-                    onChange={(event) =>
-                      setAssetSearch(event.target.value)
-                    }
-                    placeholder="Search by code, name or model"
-                  />
-                </label>
+                    <label className="request-field">
+                      <span>Add specific equipment</span>
 
-                <div className="request-asset-picker">
-                  {filteredAvailableAssets.length === 0 ? (
-                    <p className="request-picker-empty">
-                      No available equipment found.
-                    </p>
-                  ) : (
-                    filteredAvailableAssets
-                      .slice(0, 40)
-                      .map((asset) => (
-                        <label
-                          key={asset.asset_id}
-                          className={
-                            selectedAssets.includes(asset.asset_id)
-                              ? 'request-asset-option selected'
-                              : 'request-asset-option'
-                          }
+                      <input
+                        type="search"
+                        value={assetSearch}
+                        onChange={(event) =>
+                          setAssetSearch(event.target.value)
+                        }
+                        placeholder="Search by code, name or model"
+                      />
+                    </label>
+
+                    <div className="request-equipment-filters">
+                      <label className="request-field">
+                        <span>Equipment type</span>
+                        <select value={assetType} onChange={(event) => setAssetType(event.target.value)}>
+                          <option value="">All types</option>
+                          {equipmentTypes.map((type) => (
+                            <option key={type} value={type}>{type}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="request-field">
+                        <span>Filter by kit</span>
+                        <select value={kitFilter} onChange={(event) => setKitFilter(event.target.value)}>
+                          <option value="">All kits</option>
+                          {kits.map((kit) => (
+                            <option key={kit.kit_id} value={kit.kit_id}>
+                              {kit.kit_code} · {kit.kit_name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="request-selection-bar">
+                      <span role="status">
+                        {filteredAvailableAssets.length > 40
+                          ? `Showing 40 of ${filteredAvailableAssets.length} matching items`
+                          : `${filteredAvailableAssets.length} matching items`}
+                      </span>
+                      {hasEquipmentFilters && (
+                        <button type="button" className="request-link-button" onClick={clearEquipmentFilters}>
+                          Clear filters
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="request-asset-picker">
+                      {filteredAvailableAssets.length === 0 ? (
+                        <p className="request-picker-empty">
+                          {hasEquipmentFilters
+                            ? 'No available equipment matches your search and filters.'
+                            : 'No available equipment found.'}
+                        </p>
+                      ) : (
+                        filteredAvailableAssets
+                          .slice(0, 40)
+                          .map((asset) => (
+                            <label
+                              key={asset.asset_id}
+                              className={
+                                selectedAssets.includes(asset.asset_id)
+                                  ? 'request-asset-option selected'
+                                  : 'request-asset-option'
+                              }
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedAssets.includes(
+                                  asset.asset_id
+                                )}
+                                onChange={() =>
+                                  toggleAsset(asset.asset_id)
+                                }
+                              />
+
+                              <span>
+                                <strong>{getAssetDisplayName(asset)}</strong>
+                                {getAssetReference(asset) && (
+                                  <small>{getAssetReference(asset)}</small>
+                                )}
+                              </span>
+                            </label>
+                          ))
+                      )}
+                    </div>
+                  </fieldset>
+
+                  <section className="request-selected-panel" aria-labelledby="request-selected-heading">
+                    <div className="request-selected-heading">
+                      <h3 id="request-selected-heading">Selected equipment</h3>
+                      <span role="status">{selectedAssets.length} selected</span>
+                    </div>
+
+                    {selectedAssets.length === 0 ? (
+                      <p>Choose equipment to see it here.</p>
+                    ) : (
+                      <>
+                        <ul className="request-selected-list">
+                          {summarizedKits.map((kit) => {
+                            const kitSelection = selectedByKit.get(kit.kit_id)
+                            const excluded = kitAssetCounts.get(kit.kit_id) - kitSelection.length
+
+                            return (
+                              <li className="request-selected-kit" key={kit.kit_id}>
+                                <details>
+                                  <summary>
+                                    <strong>{kit.kit_name || kit.kit_code}</strong>
+                                    {excluded > 0 && (
+                                      <small>Minus {excluded} {excluded === 1 ? 'item' : 'items'}</small>
+                                    )}
+                                  </summary>
+                                  <ul>
+                                    {kitSelection.map((assetId) => (
+                                      <SelectedAsset
+                                        key={assetId}
+                                        asset={assetsById.get(assetId)}
+                                        onRemove={() => toggleAsset(assetId)}
+                                      />
+                                    ))}
+                                  </ul>
+                                </details>
+                              </li>
+                            )
+                          })}
+                          {selectedAssets.filter((assetId) => !summarizedAssetIds.has(assetId)).map((assetId) => (
+                            <SelectedAsset
+                              key={assetId}
+                              asset={assetsById.get(assetId)}
+                              onRemove={() => toggleAsset(assetId)}
+                            />
+                          ))}
+                        </ul>
+                        <button
+                          type="button"
+                          className="request-link-button"
+                          onClick={clearSelectedAssets}
                         >
-                          <input
-                            type="checkbox"
-                            checked={selectedAssets.includes(
-                              asset.asset_id
-                            )}
-                            onChange={() =>
-                              toggleAsset(asset.asset_id)
-                            }
-                          />
+                          Clear selection
+                        </button>
+                      </>
+                    )}
+                  </section>
 
-                          <span>
-                            <strong>{getAssetDisplayName(asset)}</strong>
-                            {getAssetReference(asset) && (
-                              <small>{getAssetReference(asset)}</small>
-                            )}
-                          </span>
-                        </label>
-                      ))
-                  )}
-                </div>
-
-                <div className="request-selection-bar">
-                  <span>{selectedAssets.length} selected</span>
-
-                  {selectedAssets.length > 0 && (
+                  <div className="request-step-actions">
                     <button
                       type="button"
-                      className="request-link-button"
-                      onClick={clearSelectedAssets}
+                      className="request-button request-button-primary"
+                      disabled={selectedAssets.length === 0}
+                      onClick={() => setReviewing(true)}
                     >
-                      Clear
+                      Continue to details
                     </button>
-                  )}
+                  </div>
                 </div>
-              </fieldset>
+              )}
 
-              <fieldset>
-                <legend>Request details</legend>
-                <label className="request-field">
-                  <span>Note</span>
+              {reviewing && (
+                <div className="request-review">
+                  <button
+                    type="button"
+                    className="request-button request-button-light request-step-back"
+                    onClick={() => setReviewing(false)}
+                  >
+                    Back to equipment
+                  </button>
+                  <fieldset className="request-details-panel">
+                    <legend>Request details</legend>
+                    <label className="request-field">
+                      <span>Note (optional)</span>
 
-                  <textarea
-                    value={purpose}
-                    onChange={(event) =>
-                      setPurpose(event.target.value)
-                    }
-                    placeholder="What is this equipment needed for?"
-                    rows="3"
-                  />
-                </label>
+                      <textarea
+                        value={purpose}
+                        onChange={(event) =>
+                          setPurpose(event.target.value)
+                        }
+                        placeholder="What is this equipment needed for?"
+                        rows="3"
+                      />
+                    </label>
 
-                <div className="request-date-grid">
-                  <label className="request-field">
-                    <span>Need from</span>
+                    <div className="request-date-grid">
+                      <label className="request-field">
+                        <span>Need from</span>
 
-                    <input
-                      type="date"
-                      value={neededFrom}
-                      onChange={(event) =>
-                        setNeededFrom(event.target.value)
+                        <input
+                          type="date"
+                          value={neededFrom}
+                          onChange={(event) =>
+                            setNeededFrom(event.target.value)
+                          }
+                        />
+                      </label>
+
+                      <label className="request-field">
+                        <span>Return by</span>
+
+                        <input
+                          type="date"
+                          value={neededUntil}
+                          min={neededFrom || undefined}
+                          onChange={(event) =>
+                            setNeededUntil(event.target.value)
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="request-submit"
+                      disabled={
+                        creating ||
+                        refreshing ||
+                        selectedAssets.length === 0 ||
+                        !neededFrom ||
+                        !neededUntil ||
+                        neededUntil < neededFrom
                       }
-                    />
-                  </label>
-
-                  <label className="request-field">
-                    <span>Return by</span>
-
-                    <input
-                      type="date"
-                      value={neededUntil}
-                      min={neededFrom || undefined}
-                      onChange={(event) =>
-                        setNeededUntil(event.target.value)
-                      }
-                    />
-                  </label>
+                    >
+                      {creating ? 'Sending…' : 'Send request'}
+                    </button>
+                  </fieldset>
                 </div>
-
-                <button
-                  type="submit"
-                  className="request-submit"
-                  disabled={
-                    creating ||
-                    refreshing ||
-                    selectedAssets.length === 0 ||
-                    !neededFrom ||
-                    !neededUntil ||
-                    neededUntil < neededFrom
-                  }
-                >
-                  {creating ? 'Sending…' : 'Send request'}
-                </button>
-              </fieldset>
+              )}
             </form>
           </div>
         </section>

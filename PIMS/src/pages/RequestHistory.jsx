@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
@@ -66,7 +67,7 @@ export default function RequestHistory() {
         </div>
       </header>
       {error && <p className="request-message request-message-error" role="alert">{error}</p>}
-      {busy && !requests && <p role="status">Loading request history…</p>}
+      {busy && !requests && <PageLoading message="Loading request history…" />}
       {requests?.length === 0 && <p className="request-empty">You haven’t made any requests yet.</p>}
       <div className="request-list">
         {requests?.map((request) => {

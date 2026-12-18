@@ -587,3 +587,337 @@
   border-radius: 6px;
   font: inherit;
 }
+
+/* New request form uses the same visual cues as Check Out. */
+.my-requests-page .requests-header h1 {
+  color: #18201c;
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.my-requests-page .requests-subtitle,
+.my-requests-page .request-create-copy {
+  color: #58665f;
+  font-size: 13px;
+}
+
+.my-requests-page .request-header-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 0 12px;
+  color: #1f5c45;
+  font-size: 13px;
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+.my-requests-page .request-header-actions button {
+  min-height: 42px;
+  border-color: #d5ddd8;
+}
+
+.my-requests-page .request-create-panel {
+  border-color: #dce3df;
+  box-shadow: 0 1px 2px rgba(27, 48, 39, 0.05);
+}
+
+.my-requests-page .request-create-inner h2 {
+  color: #18201c;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.my-requests-page .request-form {
+  align-items: start;
+  padding-top: 20px;
+  border-top: 1px solid #edf0ee;
+}
+
+.my-requests-page .request-details-panel {
+  padding: 0 16px 16px;
+  border: 1px solid #dce3df;
+  border-radius: 8px;
+  background: #f5f7f6;
+}
+
+.my-requests-page .request-details-panel legend {
+  padding: 0 6px;
+}
+
+.my-requests-page .request-field :is(input, select, textarea) {
+  min-width: 0;
+  min-height: 44px;
+  border-color: #d5ddd8;
+  color: #34413b;
+}
+
+.my-requests-page .request-field :is(input, select, textarea):focus-visible,
+.my-requests-page .request-asset-option:focus-within {
+  outline: 2px solid #548775;
+  outline-offset: -2px;
+}
+
+.my-requests-page .request-asset-picker {
+  max-height: 380px;
+  border-color: #dce3df;
+}
+
+.my-requests-page .request-asset-option {
+  min-height: 48px;
+  padding: 10px 12px;
+  border-color: #edf0ee;
+}
+
+.my-requests-page .request-asset-option:hover {
+  background: #f5f7f6;
+}
+
+.my-requests-page .request-asset-option.selected {
+  background: #eaf4ef;
+}
+
+.my-requests-page .request-asset-option input {
+  flex-shrink: 0;
+  accent-color: #1f5c45;
+}
+
+.my-requests-page .request-asset-option small {
+  color: #58665f;
+}
+
+.my-requests-page .request-selection-bar {
+  align-items: center;
+  min-height: 36px;
+  color: #1f5c45;
+  font-weight: 600;
+}
+
+.my-requests-page .request-selection-bar button {
+  min-height: 36px;
+  color: inherit;
+  text-underline-offset: 3px;
+}
+
+.my-requests-page .request-date-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.my-requests-page .request-submit {
+  min-height: 44px;
+}
+
+.my-requests-page .request-message {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .my-requests-page .requests-header {
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .my-requests-page .request-header-actions a {
+    padding-left: 0;
+  }
+
+  .my-requests-page .request-date-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.request-equipment-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+@media (max-width: 420px) {
+  .request-equipment-filters {
+    grid-template-columns: 1fr;
+  }
+}
+
+.request-review {
+  display: grid;
+  min-width: 0;
+  gap: 20px;
+}
+
+.request-selected-panel {
+  padding: 16px;
+  border: 1px solid #dce3df;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 13px;
+}
+
+.request-selected-heading,
+.request-selected-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.request-selected-heading {
+  flex-wrap: wrap;
+}
+
+.request-selected-heading h3 {
+  margin: 0;
+  color: #30443b;
+  font-size: 14px;
+}
+
+.request-selected-heading span,
+.request-selected-panel button {
+  color: #1f5c45;
+}
+
+.request-selected-panel p {
+  margin: 8px 0 0;
+  color: #58665f;
+}
+
+.request-selected-list {
+  max-height: 240px;
+  overflow: auto;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.request-selected-list li {
+  padding: 4px 0;
+  border-bottom: 1px solid #edf0ee;
+}
+
+.request-selected-list li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.request-selected-list small {
+  display: block;
+  color: #58665f;
+}
+
+.request-selected-panel button {
+  min-height: 36px;
+  text-underline-offset: 3px;
+}
+
+.request-selected-list .request-selected-kit {
+  display: block;
+}
+
+.request-selected-kit summary {
+  min-height: 40px;
+  padding: 10px 4px;
+  color: #1f5c45;
+  cursor: pointer;
+}
+
+.request-selected-kit summary small {
+  margin: 3px 0 0 16px;
+}
+
+.request-selected-kit ul {
+  padding: 0 4px 0 16px;
+  list-style: none;
+}
+
+.request-selected-kit ul li:last-child {
+  border-bottom: 0;
+}
+
+.my-requests-page .request-step-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.request-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.request-step-actions span {
+  color: #1f5c45;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.request-step-actions button,
+.request-step-back {
+  min-height: 44px;
+}
+
+.request-step-back {
+  justify-self: start;
+}
+
+.request-equipment-step {
+  display: grid;
+  align-items: start;
+  gap: 20px;
+}
+
+.request-equipment-step .request-step-actions {
+  justify-content: flex-end;
+  margin-top: 0;
+}
+
+@media (min-width: 1100px) {
+  .request-equipment-step {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  }
+
+  .request-equipment-step .request-step-actions {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 600px) {
+  .my-requests-page .request-header-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .my-requests-page .request-header-actions button {
+    flex: 0 0 auto;
+  }
+
+  .my-requests-page .request-asset-picker {
+    max-height: clamp(180px, 42svh, 380px);
+  }
+
+  .my-requests-page .request-field :is(input, select, textarea) {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .my-requests-page .request-asset-option strong,
+  .my-requests-page .request-selected-list strong {
+    overflow-wrap: anywhere;
+  }
+
+  .my-requests-page .request-asset-option small {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .request-selected-panel button,
+  .request-selected-kit summary {
+    min-height: 44px;
+  }
+
+  .request-equipment-step .request-step-actions button,
+  .my-requests-page .request-step-back {
+    width: 100%;
+  }
+}

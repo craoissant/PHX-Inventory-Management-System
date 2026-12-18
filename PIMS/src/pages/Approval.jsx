@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useEffect, useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
@@ -202,7 +203,7 @@ function ApprovalWorkspace({ currentPerson }) {
       <Link className="request-link-button" to="/requests">Go to Requests</Link>
       {error && <div className="request-message request-message-error" role="alert">{error}</div>}
       {success && <div className="request-message request-message-success" role="status">{success}</div>}
-      {loading && <p className="requests-loading" role="status">Loading approvals…</p>}
+      {loading && <PageLoading message="Loading approvals…" />}
       {(!loading && (!error || requests.length > 0)) && (
         <div className="approval-queues">
           <section className="request-section" aria-labelledby="approval-requests-heading">

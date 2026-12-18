@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../lib/api'
@@ -60,7 +61,7 @@ export default function RequestCheckout({ person }) {
       </div>
       {error && <p className="request-message request-message-error" role="alert">{error}</p>}
       {message && <p className="request-message request-message-success" role="status">{message}</p>}
-      {loading && <p role="status">Loading equipment…</p>}
+      {loading && <PageLoading message="Loading equipment…" />}
       {!loading && !error && requests.length === 0 && <p className="request-empty">No equipment to pick up or return. <Link className="request-link-button" to="/requests/history">View request history</Link></p>}
       {requests.map((request) => {
         const { pickup, returns } = getRequestCheckoutItems(request)

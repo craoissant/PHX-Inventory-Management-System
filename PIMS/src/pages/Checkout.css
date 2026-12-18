@@ -457,3 +457,56 @@
   outline: 2px solid #2f6b45;
   outline-offset: 3px;
 }
+.checkout-mobile-asset-details {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .checkout-mobile-asset-details {
+    display: block;
+    margin-top: 4px;
+    color: #58665f;
+  }
+
+  .checkout-table .checkout-desktop-detail {
+    display: none;
+  }
+
+  .checkout-table {
+    table-layout: fixed;
+  }
+
+  .checkout-table :is(th, td):nth-child(5) {
+    width: 92px;
+  }
+
+  .checkout-table :is(th, td) {
+    padding: 10px 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .checkout-table :is(th, td):first-child {
+    width: 44px;
+    padding-inline: 0;
+    text-align: center;
+  }
+
+  .checkout-table input[type='checkbox'] {
+    width: 26px;
+    height: 26px;
+  }
+
+  .checkout-table .checkout-status {
+    white-space: normal;
+  }
+
+  .checkout-mode-switch button {
+    flex: 1;
+  }
+
+  .checkout-action-controls,
+  .checkout-submit {
+    min-width: 0;
+    width: 100%;
+  }
+}

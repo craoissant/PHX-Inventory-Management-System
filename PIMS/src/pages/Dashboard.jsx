@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import AppLayout from '../layouts/AppLayout'
+import StartupScreen from '../components/StartupScreen'
 import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
 import { canReviewRequests } from '../lib/requestReview'
@@ -136,33 +138,7 @@ function DashboardRequestLinks({ reviewCount }) {
   )
 }
 
-function ManagerDashboard() {
-  const [summary, setSummary] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [refreshCount, setRefreshCount] = useState(0)
-
-  useEffect(() => {
-    const controller = new AbortController()
-
-    async function loadRequests() {
-      setLoading(true)
-      setError('')
-      try {
-        const data = await apiFetch('/api/requests/dashboard-summary', { signal: controller.signal })
-        if (!controller.signal.aborted) setSummary(data)
-      } catch {
-        if (!controller.signal.aborted) setError('Unable to load requests. Try refreshing.')
-      } finally {
-        if (!controller.signal.aborted) setLoading(false)
-      }
-    }
-
-    loadRequests()
-    return () => controller.abort()
-  }, [refreshCount])
-
-
+function ManagerDashboard({ summary, inventoryProps }) {
   return (
     <div className="dashboard-page">
       <div className="dashboard-header">
@@ -170,8 +146,8 @@ function ManagerDashboard() {
         <button
           type="button"
           className="dashboard-refresh"
-          disabled={loading}
-          onClick={() => setRefreshCount((count) => count + 1)}
+          disabled={inventoryProps.refreshing}
+          onClick={inventoryProps.onRefresh}
         >
           Refresh
         </button>
@@ -179,32 +155,26 @@ function ManagerDashboard() {
 
       <DashboardRequestLinks reviewCount={summary?.review_count ?? 0} />
 
-      {loading && !summary ? (
-        <div className="dashboard-state" role="status">Loading requests…</div>
-      ) : error ? (
-        <div className="dashboard-state dashboard-error" role="alert">{error}</div>
-      ) : (
-        <div className="dashboard-grid">
-          <RequestQueue
-            title="Requests pending"
-            requests={summary.pending.items}
-            count={summary.pending.count}
-            emptyMessage="No pending requests."
-          />
-          <RequestQueue
-            title="Requests approved"
-            requests={summary.approved.items}
-            count={summary.approved.count}
-            emptyMessage="No approved requests."
-          />
-          <p className="dashboard-subtitle dashboard-card-wide">
-            Total requests: {summary.total}
-          </p>
-        </div>
-      )}
+      <div className="dashboard-grid">
+        <RequestQueue
+          title="Requests pending"
+          requests={summary.pending.items}
+          count={summary.pending.count}
+          emptyMessage="No pending requests."
+        />
+        <RequestQueue
+          title="Requests approved"
+          requests={summary.approved.items}
+          count={summary.approved.count}
+          emptyMessage="No approved requests."
+        />
+        <p className="dashboard-subtitle dashboard-card-wide">
+          Total requests: {summary.total}
+        </p>
+      </div>
 
       <div className="dashboard-inventory-section">
-        <InventoryDashboard embedded refreshCount={refreshCount} />
+        <InventoryDashboard embedded {...inventoryProps} />
       </div>
     </div>
   )
@@ -213,12 +183,8 @@ function ManagerDashboard() {
 export default function Dashboard() {
   const { pimsUser } = useAuth()
 
-  return canReviewRequests(pimsUser)
-    ? <ManagerDashboard key={pimsUser.person_id} />
-    : <InventoryDashboard />
-}
-
-function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
+  const reviewer = canReviewRequests(pimsUser)
+  const [summary, setSummary] = useState(null)
   const [inventory, setInventory] = useState(null)
   const [requests, setRequests] = useState([])
   const [movements, setMovements] = useState([])
@@ -227,87 +193,128 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
 
-  async function loadDashboard() {
-    setRefreshing(true)
-    try {
-      setError('')
-
-      const [
-        inventoryResult,
-        requestsResult,
-        movementsResult,
-      ] = await Promise.all([
-        loadDashboardInventory(supabase),
-
-        embedded ? { data: [] } : supabase
-          .from('requests')
-          .select(`
-            request_id,
-            status,
-            purpose,
-            created_at,
-            requester:people!requests_requested_by_fkey (
-              person_id,
-              first_name,
-              last_name
-            )
-          `)
-          .order('created_at', {
-            ascending: false,
-          }),
-
-        supabase
-          .from('asset_movements')
-          .select(`
-            movement_id, movement_type, from_status, to_status, notes, created_at,
-            asset:assets!asset_movements_asset_id_fkey (asset_code, name),
-            from_kit:kits!asset_movements_from_kit_id_fkey (kit_code),
-            to_kit:kits!asset_movements_to_kit_id_fkey (kit_code),
-            from_possession:people!asset_movements_from_possession_id_fkey (first_name, last_name),
-            to_possession:people!asset_movements_to_possession_id_fkey (first_name, last_name),
-            performed_by_person:people!asset_movements_performed_by_fkey (first_name, last_name)
-          `)
-          .order('created_at', {
-            ascending: false,
-          })
-          .limit(10),
-      ])
-
-      if (inventoryResult.error) {
-        throw inventoryResult.error
-      }
-
-      if (requestsResult.error) {
-        throw requestsResult.error
-      }
-
-      if (movementsResult.error) {
-        throw movementsResult.error
-      }
-
-      setInventory(inventoryResult.data)
-      setRequests(requestsResult.data ?? [])
-      setMovements(movementsResult.data ?? [])
-    } catch (loadError) {
-      console.error(
-        'Error loading dashboard:',
-        loadError
-      )
-
-      setError(
-        loadError.message ||
-          'Failed to load dashboard.'
-      )
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    loadDashboard()
-  }, [refreshCount, embedded])
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)])
 
+    async function loadDashboard() {
+      setRefreshing(true)
+      try {
+        setError('')
+
+        const [
+          inventoryResult,
+          requestsResult,
+          movementsResult,
+          requestSummary,
+        ] = await Promise.all([
+          loadDashboardInventory(supabase, signal),
+
+          reviewer ? { data: [] } : supabase
+            .from('requests')
+            .select(`
+              request_id,
+              status,
+              purpose,
+              created_at,
+              requester:people!requests_requested_by_fkey (
+                person_id,
+                first_name,
+                last_name
+              )
+            `)
+            .order('created_at', {
+              ascending: false,
+            }).abortSignal(signal),
+
+          supabase
+            .from('asset_movements')
+            .select(`
+              movement_id, movement_type, from_status, to_status, notes, created_at,
+              asset:assets!asset_movements_asset_id_fkey (asset_code, name),
+              from_kit:kits!asset_movements_from_kit_id_fkey (kit_code),
+              to_kit:kits!asset_movements_to_kit_id_fkey (kit_code),
+              from_possession:people!asset_movements_from_possession_id_fkey (first_name, last_name),
+              to_possession:people!asset_movements_to_possession_id_fkey (first_name, last_name),
+              performed_by_person:people!asset_movements_performed_by_fkey (first_name, last_name)
+            `)
+            .order('created_at', {
+              ascending: false,
+            })
+            .limit(10)
+            .abortSignal(signal),
+          reviewer ? apiFetch('/api/requests/dashboard-summary', { signal }) : null,
+        ])
+
+        if (controller.signal.aborted) return
+
+        if (inventoryResult.error) {
+          throw inventoryResult.error
+        }
+
+        if (requestsResult.error) {
+          throw requestsResult.error
+        }
+
+        if (movementsResult.error) {
+          throw movementsResult.error
+        }
+
+        setSummary(requestSummary)
+        setInventory(inventoryResult.data)
+        setRequests(requestsResult.data ?? [])
+        setMovements(movementsResult.data ?? [])
+      } catch (loadError) {
+        if (controller.signal.aborted) return
+        console.error(
+          'Error loading dashboard:',
+          loadError
+        )
+
+        setError(
+          loadError.message ||
+            'Failed to load dashboard.'
+        )
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+      }
+    }
+
+    loadDashboard()
+    return () => controller.abort()
+  }, [attempt, reviewer])
+
+  function refresh() {
+    if (error) setLoading(true)
+    setError('')
+    setRefreshing(true)
+    setAttempt((count) => count + 1)
+  }
+
+  if (error) return <StartupScreen message="Unable to load the dashboard." onRetry={refresh} />
+  if (loading || !inventory || (reviewer && !summary)) {
+    return <StartupScreen message="Loading dashboard…" />
+  }
+
+  const inventoryProps = { inventory, requests, movements, refreshing, onRefresh: refresh }
+
+  return (
+    <AppLayout>
+      {reviewer ? (
+        <ManagerDashboard summary={summary} inventoryProps={inventoryProps} />
+      ) : (
+        <InventoryDashboard {...inventoryProps} />
+      )}
+    </AppLayout>
+  )
+}
+
+function InventoryDashboard({ embedded = false, inventory, requests, movements, refreshing, onRefresh }) {
   const totalAssets = inventory?.total_assets ?? 0
   const statusCounts = inventory?.status_counts ?? {}
   const attentionCount = ['DAMAGED', 'MISSING', 'LOST', 'IN_SERVICE']
@@ -328,37 +335,6 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
   const activeKits = inventory?.active_kits ?? 0
   const generalKits = inventory?.general_kits ?? 0
   const individualKits = inventory?.individual_kits ?? 0
-
-  if (loading) {
-    return (
-      <div className={embedded ? undefined : "dashboard-page"}>
-        <div className="dashboard-state">
-          Loading dashboard...
-        </div>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className={embedded ? undefined : "dashboard-page"}>
-        <div className="dashboard-state dashboard-error">
-          <strong>
-            Unable to load dashboard
-          </strong>
-
-          <span>{error}</span>
-
-          <button
-            type="button"
-            onClick={loadDashboard}
-          >
-            Try again
-          </button>
-        </div>
-      </div>
-    )
-  }
 
   return (
     <div className={embedded ? undefined : "dashboard-page"}>
@@ -383,7 +359,7 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
             <button
               type="button"
               className="dashboard-refresh"
-              onClick={loadDashboard}
+              onClick={onRefresh}
               disabled={refreshing}
             >
               {refreshing

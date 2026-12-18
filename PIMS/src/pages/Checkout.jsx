@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useAuth } from '../contexts/AuthContext'
 import { canReviewRequests } from '../lib/requestReview'
 import RequestCheckout from './RequestCheckout'
@@ -253,13 +254,7 @@ function DirectCheckout() {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="checkout-loading">
-        Loading asset operations...
-      </div>
-    )
-  }
+  if (loading) return <PageLoading message="Loading asset operations…" />
 
   if (!hasManagementAccess) {
     return (
@@ -417,8 +412,8 @@ function DirectCheckout() {
               </th>
 
               <th>Asset</th>
-              <th>Make / Model</th>
-              <th>Kit</th>
+              <th className="checkout-desktop-detail">Make / Model</th>
+              <th className="checkout-desktop-detail">Kit</th>
               <th>Status</th>
             </tr>
           </thead>
@@ -452,15 +447,21 @@ function DirectCheckout() {
                     <div className="checkout-asset-code">
                       {asset.asset_code}
                     </div>
+                    <div className="checkout-mobile-asset-details">
+                      {[asset.make, asset.model].filter(Boolean).join(' ')}
+                      {(asset.kit_name || asset.kit_code) && (
+                        <div>{asset.kit_name || asset.kit_code}</div>
+                      )}
+                    </div>
                   </td>
 
-                  <td>
+                  <td className="checkout-desktop-detail">
                     {[asset.make, asset.model]
                       .filter(Boolean)
                       .join(' ') || '—'}
                   </td>
 
-                  <td>
+                  <td className="checkout-desktop-detail">
                     <div>{asset.kit_code || '—'}</div>
                     <small>{asset.kit_name || ''}</small>
                   </td>

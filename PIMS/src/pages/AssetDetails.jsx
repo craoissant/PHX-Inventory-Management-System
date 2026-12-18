@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
@@ -98,13 +99,7 @@ function AssetDetail({ assetId }) {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="asset-detail-page">
-        <div className="asset-detail-state">Loading asset...</div>
-      </div>
-    )
-  }
+  if (loading) return <PageLoading message="Loading asset…" />
 
   if (error || !asset) {
     return (

@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useApiQuery } from '../lib/useApiQuery'
@@ -205,15 +206,7 @@ function Assets() {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="assets-page">
-        <div className="assets-loading">
-          Loading assets...
-        </div>
-      </div>
-    )
-  }
+  if (loading) return <PageLoading message="Loading assets…" />
 
   if (error) {
     return (

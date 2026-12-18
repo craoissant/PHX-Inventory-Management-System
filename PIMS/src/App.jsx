@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react'
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { useAuth } from './contexts/AuthContext'
 import AppLayout from './layouts/AppLayout'
+import StartupScreen from './components/StartupScreen'
 const Checkout = lazy(() => import('./pages/Checkout'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const Assets = lazy(() => import('./pages/Assets'))
@@ -15,12 +16,14 @@ const Login = lazy(() => import('./pages/Login'))
 const KitDetail = lazy(() => import('./pages/KitDetails'))
 
 function ProtectedRoute() {
-  const { user, loading } = useAuth()
+  const { user, loading, profileError, retryProfile } = useAuth()
 
   // Wait until Supabase has checked whether a session exists
   if (loading) {
-    return null
+    return <StartupScreen message={user ? 'Loading your profile…' : 'Checking your session…'} />
   }
+
+  if (profileError) return <StartupScreen message="Unable to load your profile." onRetry={retryProfile} />
 
   // Not logged in → Login
   if (!user) {
@@ -36,7 +39,7 @@ function LoginRoute() {
 
   // Wait for Supabase session check
   if (loading) {
-    return null
+    return <StartupScreen message={user ? 'Loading your profile…' : 'Checking your session…'} />
   }
 
   // Already logged in → Dashboard
@@ -49,17 +52,17 @@ function LoginRoute() {
 
 function App() {
   return (
-    <Suspense fallback={<p className="dashboard-state" role="status">Loading page…</p>}>
+    <Suspense fallback={<StartupScreen message="Loading page…" />}>
       <Routes>
         {/* Login */}
         <Route path="/login" element={<LoginRoute />} />
 
         {/* Protected application */}
         <Route element={<ProtectedRoute />}>
+          <Route path="/dashboard" element={<Dashboard />} />
           <Route element={<AppLayout />}>
           
             <Route path="/checkout" element={<Checkout />} />
-            <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/assets" element={<Assets />} />
             <Route path="/assets/:assetId" element={<AssetDetails />} />
             <Route path="/kits" element={<Kits />} />

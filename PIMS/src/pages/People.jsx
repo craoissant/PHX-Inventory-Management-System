@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
@@ -233,15 +234,7 @@ export default function People() {
     roleFilter !== 'ALL' ||
     statusFilter !== 'ACTIVE'
 
-  if (loading) {
-    return (
-      <div className="people-page">
-        <div className="people-state">
-          Loading people...
-        </div>
-      </div>
-    )
-  }
+  if (loading) return <PageLoading message="Loading people…" />
 
   if (error) {
     return (

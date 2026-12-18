@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useApiQuery } from '../lib/useApiQuery'
 
@@ -49,15 +50,7 @@ function KitDetail() {
     current_possession: asset.current_possession_id ? { first_name: asset.current_possession_name } : null,
   }))
 
-  if (loading) {
-    return (
-      <div className="kits-page">
-        <div className="kits-state">
-          Loading kit...
-        </div>
-      </div>
-    )
-  }
+  if (loading) return <PageLoading message="Loading kit…" />
 
   if (error) {
     return (

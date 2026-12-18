@@ -1,12 +1,13 @@
 // Older databases can serve the same inventory view through the existing RLS-protected reads.
-export async function loadDashboardInventory(supabase) {
-  const summary = await supabase.rpc('dashboard_inventory_summary')
+export async function loadDashboardInventory(supabase, signal) {
+  const withSignal = (query) => signal ? query.abortSignal(signal) : query
+  const summary = await withSignal(supabase.rpc('dashboard_inventory_summary'))
   if (summary.error?.code !== 'PGRST202') return summary
 
   const [assets, kits] = await Promise.all([
-    supabase.from('assets').select('status,kit_id').order('asset_code'),
-    supabase.from('kits').select('kit_id,is_general,team:teams!kits_team_id_fkey(team_code)')
-      .eq('active', true).order('kit_code'),
+    withSignal(supabase.from('assets').select('status,kit_id').order('asset_code')),
+    withSignal(supabase.from('kits').select('kit_id,is_general,team:teams!kits_team_id_fkey(team_code)')
+      .eq('active', true).order('kit_code')),
   ])
   if (assets.error || kits.error) return { error: assets.error ?? kits.error }
 

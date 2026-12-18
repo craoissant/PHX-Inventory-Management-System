@@ -1,3 +1,4 @@
+import PageLoading from '../components/PageLoading'
 import { useMemo, useState } from 'react'
 import { useApiQuery } from '../lib/useApiQuery'
 import { useNavigate } from 'react-router-dom'
@@ -47,24 +48,7 @@ function Kits() {
     (kit) => !kit.is_general
   ).length
 
-  if (loading) {
-    return (
-      <div className="kits-page">
-        <div className="kits-header">
-          <div>
-            <h2>Kits</h2>
-            <p>
-              Equipment grouped by operational kit.
-            </p>
-          </div>
-        </div>
-
-        <div className="kits-state">
-          Loading kits...
-        </div>
-      </div>
-    )
-  }
+  if (loading) return <PageLoading message="Loading kits…" />
 
   if (error) {
     return (

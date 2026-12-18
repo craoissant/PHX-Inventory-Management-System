@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
 import { canReviewRequests } from '../lib/requestReview'
 import { supabase } from '../lib/supabase'
+import { loadDashboardInventory } from '../lib/dashboardInventory'
 
 const STATUS_ORDER = [
   'AVAILABLE',
@@ -236,7 +237,7 @@ function InventoryDashboard({ embedded = false, refreshCount = 0 }) {
         requestsResult,
         movementsResult,
       ] = await Promise.all([
-        supabase.rpc('dashboard_inventory_summary'),
+        loadDashboardInventory(supabase),
 
         embedded ? { data: [] } : supabase
           .from('requests')

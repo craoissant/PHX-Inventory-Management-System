@@ -286,6 +286,21 @@ LEFT JOIN people rp
 """
 
 OWN_REQUEST = "r.requested_by = %(person)s"
+HISTORY_VISIBLE = """
+(
+    r.created_at >= COALESCE(
+        (SELECT archived_before FROM public.request_history_archive),
+        '-infinity'::timestamptz
+    )
+    OR r.status NOT IN ('COMPLETED', 'CANCELLED', 'REJECTED', 'FULFILLED')
+    OR EXISTS (
+        SELECT 1 FROM request_items ri
+        WHERE ri.request_id = r.request_id
+          AND ri.item_status IN ('TAKEN', 'RETURNED', 'MISSING')
+          AND ri.return_verified_at IS NULL
+    )
+)
+"""
 MANAGER_VISIBILITY = """
 r.requested_by = %(person)s
     OR EXISTS (
@@ -473,7 +488,7 @@ def request_history(
 ):
     _request_visibility(current_user)
     items = _read_requests(
-        current_user, OWN_REQUEST, limit=limit + 1,
+        current_user, f"{OWN_REQUEST} AND {HISTORY_VISIBLE}", limit=limit + 1,
         before_created_at=before_created_at, before_id=before_id,
     )
     visible = items[:limit]

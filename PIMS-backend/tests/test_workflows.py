@@ -43,6 +43,8 @@ class Workflows(TestCase):
             """)
             db.execute((Path(__file__).parents[1] / "migrations" /
                         "20261216_dashboard_inventory_summary.sql").read_text())
+            db.execute((Path(__file__).parents[1] / "migrations" /
+                        "20261218_request_history_archive.sql").read_text())
         cls.client = TestClient(app)
 
     @classmethod
@@ -106,6 +108,31 @@ class Workflows(TestCase):
             self.assertEqual(self.call('/kits/'+str(self.kit), actor)['assets'][0]['asset_id'], self.assets[0])
         self.call('/assets/'+str(uuid4()), expected=404)
         self.call('/assets/no-uuid', expected=422)
+
+    def test_archive_hides_closed_history_but_preserves_active_and_new_requests(self):
+        old_closed = self.request([self.assets[0]])['request_id']
+        old_active = self.request([self.assets[1]])['request_id']
+        old_unverified = self.request([self.assets[2]])['request_id']
+        new_closed = self.request([self.assets[3]])['request_id']
+        with psycopg.connect(DSN) as db:
+            db.execute("""
+                UPDATE requests SET created_at = '2025-01-01'
+                WHERE request_id = ANY(%s::uuid[])
+            """, ([old_closed, old_active, old_unverified],))
+            db.execute("""
+                UPDATE requests SET status = 'COMPLETED'
+                WHERE request_id = ANY(%s::uuid[])
+            """, ([old_closed, old_unverified, new_closed],))
+            db.execute("""
+                UPDATE request_items SET item_status = 'MISSING' WHERE request_id = %s
+            """, (old_unverified,))
+
+        history = self.call('/requests/history')
+        self.assertEqual(
+            {row['request_id'] for row in history['items']},
+            {old_active, old_unverified, new_closed},
+        )
+        self.assertIn(old_closed, {row['request_id'] for row in self.call('/requests')})
 
     def test_history_stable_with_equal_timestamps_and_new_insert(self):
         ids = [self.request([self.assets[0]])['request_id'] for _ in range(5)]

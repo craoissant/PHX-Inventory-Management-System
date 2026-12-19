@@ -7,6 +7,7 @@ import { getRequestCheckoutItems } from '../lib/requestReview'
 import './Requests.css'
 
 function label(value) {
+  if (value === 'NOT_TAKEN') return 'Didn’t take'
   return value.toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 

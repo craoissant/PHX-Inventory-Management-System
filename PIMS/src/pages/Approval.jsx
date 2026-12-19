@@ -45,6 +45,8 @@ export default function Approval() {
 
 function ApprovalWorkspace({ currentPerson }) {
   const [requests, setRequests] = useState([])
+  const [pickupOutcomes, setPickupOutcomes] = useState([])
+  const [pickupOutcomeError, setPickupOutcomeError] = useState(false)
   const [bulkDecisionSelections, setBulkDecisionSelections] = useState({})
   const [bulkDecisionNotes, setBulkDecisionNotes] = useState({})
   const [verifyReturnSelections, setVerifyReturnSelections] = useState({})
@@ -58,7 +60,14 @@ function ApprovalWorkspace({ currentPerson }) {
     setRefreshing(true)
     setError('')
     try {
-      setRequests(await apiFetch('/api/requests/review-queue'))
+      const outcomes = apiFetch('/api/requests/pickup-outcomes')
+        .then((data) => { setPickupOutcomes(data); setPickupOutcomeError(false) })
+        .catch(() => setPickupOutcomeError(true))
+      try {
+        setRequests(await apiFetch('/api/requests/review-queue'))
+      } finally {
+        await outcomes
+      }
       setBulkDecisionSelections({})
       setVerifyReturnSelections({})
     } catch (err) {
@@ -458,6 +467,25 @@ function ApprovalWorkspace({ currentPerson }) {
               )
             })}
           </section>
+          {(pickupOutcomes.length > 0 || pickupOutcomeError) && (
+            <section className="request-section" aria-labelledby="pickup-outcomes-heading">
+              <div className="request-section-heading">
+                <h2 id="pickup-outcomes-heading">Recently not taken</h2>
+              </div>
+              {pickupOutcomeError && <p role="status">Pickup updates are unavailable. Use Refresh to try again.</p>}
+              <ul className="request-selected-list">
+                {pickupOutcomes.map((item) => (
+                  <li key={`${item.request_id}:${item.asset_code}`}>
+                    <div>
+                      <strong>{getAssetDisplayName(item)}</strong>
+                      <small>{item.requester_name} · Ref {item.request_id.slice(0, 8)}</small>
+                    </div>
+                    <time dateTime={item.recorded_at}>{new Date(item.recorded_at).toLocaleDateString()}</time>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       )}
     </div>

@@ -27,17 +27,23 @@ export default function RequestCheckout({ person }) {
     loadRequests()
   }, [])
 
-  async function record(requestId, action, assetIds) {
+  async function record(requestId, action, assetIds, pickupScope) {
     setBusy(true)
     setError('')
     setMessage('')
     try {
-      await apiFetch(`/api/requests/${requestId}/${action}`, {
+      const finishingPickup = action === 'checkout'
+      const route = finishingPickup ? 'checkout/finish' : 'return'
+      const result = await apiFetch(`/api/requests/${requestId}/${route}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ asset_ids: assetIds }),
+        body: JSON.stringify(finishingPickup
+          ? { asset_ids: assetIds, pickup_scope: pickupScope }
+          : { asset_ids: assetIds }),
       })
-      setMessage(action === 'checkout' ? 'Pickup recorded.' : 'Return sent for verification.')
+      setMessage(finishingPickup
+        ? `Pickup recorded. ${result.declared_asset_ids.length} taken and ${result.not_taken_asset_ids.length} not taken.`
+        : 'Return sent for verification.')
       await loadRequests()
     } catch (err) {
       setError(err.message)
@@ -71,7 +77,7 @@ export default function RequestCheckout({ person }) {
             {pickup.length > 0 && (
               <HandoffSelection key={`checkout:${pickup.map((item) => item.asset_id).join(',')}`}
                 items={pickup} action="checkout" disabled={busy}
-                onSubmit={(ids) => record(request.request_id, 'checkout', ids)} />
+                onSubmit={(ids) => record(request.request_id, 'checkout', ids, pickup.map((item) => item.asset_id))} />
             )}
             {returns.length > 0 && (
               <HandoffSelection key={`return:${returns.map((item) => item.asset_id).join(',')}`}
@@ -89,6 +95,17 @@ function HandoffSelection({ items, action, disabled, onSubmit }) {
   const [unchecked, setUnchecked] = useState([])
   const selected = items.filter((item) => !unchecked.includes(item.asset_id))
   const pickingUp = action === 'checkout'
+
+  function submit() {
+    if (pickingUp) {
+      const skipped = items.length - selected.length
+      const outcome = skipped
+        ? ` ${skipped} unchecked will be recorded as “Didn’t take” and cleared from this pickup. Reviewers can see this in Approvals.`
+        : ''
+      if (!window.confirm(`Confirm pickup of ${selected.length} of ${items.length} items?${outcome}`)) return
+    }
+    onSubmit(selected.map((item) => item.asset_id))
+  }
 
   return (
     <div className="request-inline-action">
@@ -109,9 +126,9 @@ function HandoffSelection({ items, action, disabled, onSubmit }) {
         ))}
       </div>
       <button type="button" className="request-button request-button-primary"
-        disabled={disabled || selected.length === 0}
-        onClick={() => onSubmit(selected.map((item) => item.asset_id))}>
-        {pickingUp ? 'Confirm taken' : 'Return equipment'} ({selected.length})
+        disabled={disabled || (!pickingUp && selected.length === 0)}
+        onClick={submit}>
+        {pickingUp && selected.length === 0 ? 'Confirm none taken' : `${pickingUp ? 'Confirm taken' : 'Return equipment'} (${selected.length})`}
       </button>
     </div>
   )

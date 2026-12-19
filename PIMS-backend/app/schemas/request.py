@@ -44,6 +44,10 @@ class AssetItemDecision(BaseModel):
 class AssetCheckoutDeclare(BaseModel):
     asset_ids: list[UUID] = Field(default_factory=list)
 
+class AssetPickupFinish(AssetCheckoutDeclare):
+    pickup_scope: list[UUID] = Field(min_length=1)
+
+
 class AssetBulkDecision(BaseModel):
     decision: str
     item_ids: list[UUID] = Field(default_factory=list)

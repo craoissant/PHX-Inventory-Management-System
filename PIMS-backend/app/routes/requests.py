@@ -9,6 +9,7 @@ from app.database import get_connection
 from app.services.asset_handover import perform_asset_handover
 from app.schemas.request import (
     AssetCheckoutDeclare,
+    AssetPickupFinish,
     AssetItemDecision,
     AssetBulkDecision,
     AssetRequestCancel,
@@ -477,6 +478,48 @@ def review_queue(current_user=Depends(get_current_user)):
         raise HTTPException(403, "Review access required")
     visibility = _request_visibility(current_user)
     return _read_requests(current_user, f"({visibility}) AND ({REVIEW_ACTION})")
+
+
+@router.get("/pickup-outcomes")
+def pickup_outcomes(current_user=Depends(get_current_user)):
+    role = current_user["system_role"]
+    if role not in {"MANAGER", "ADMIN", "DEVELOPER"}:
+        raise HTTPException(403, "Review access required")
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT r.request_id, p.first_name, p.last_name,
+                       a.asset_code, a.name, ri.pickup_declined_at
+                FROM request_items ri
+                JOIN requests r ON r.request_id = ri.request_id
+                JOIN people p ON p.person_id = r.requested_by
+                JOIN assets a ON a.asset_id = ri.asset_id
+                WHERE ri.item_status = 'NOT_TAKEN'
+                  AND (
+                      %s OR EXISTS (
+                          SELECT 1 FROM request_items related
+                          JOIN assets related_asset ON related_asset.asset_id = related.asset_id
+                          WHERE related.request_id = r.request_id
+                            AND (related.approved_by = %s OR related_asset.responsible_person_id = %s)
+                      )
+                  )
+                ORDER BY ri.pickup_declined_at DESC, ri.request_item_id DESC
+                LIMIT 30
+                """,
+                (role in {"ADMIN", "DEVELOPER"}, current_user["person_id"], current_user["person_id"]),
+            )
+            return [
+                {
+                    "request_id": request_id,
+                    "requester_name": f"{first_name} {last_name}".strip(),
+                    "asset_code": asset_code,
+                    "asset_name": asset_name,
+                    "recorded_at": recorded_at,
+                }
+                for request_id, first_name, last_name, asset_code, asset_name, recorded_at in cursor
+            ]
 
 
 @router.get("/history")
@@ -1204,9 +1247,22 @@ def declare_checkout(
     request: AssetCheckoutDeclare,
     current_user=Depends(get_current_user),
 ):
+    return _record_pickup(request_id, request, current_user)
+
+
+@router.post("/{request_id}/checkout/finish")
+def finish_pickup(
+    request_id: str,
+    request: AssetPickupFinish,
+    current_user=Depends(get_current_user),
+):
+    return _record_pickup(request_id, request, current_user, pickup_scope=request.pickup_scope)
+
+
+def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
     requester_id = current_user["person_id"]
 
-    if not request.asset_ids:
+    if not request.asset_ids and pickup_scope is None:
         raise HTTPException(
             status_code=400,
             detail="At least one asset must be declared as taken",
@@ -1255,6 +1311,25 @@ def declare_checkout(
                     status_code=400,
                     detail="Only approved requests can enter checkout",
                 )
+
+            not_taken_ids = []
+            if pickup_scope is not None:
+                cursor.execute(
+                    """
+                    SELECT asset_id FROM request_items
+                    WHERE request_id = %s
+                      AND approval_status = 'APPROVED'
+                      AND item_status = 'REQUESTED'
+                    """,
+                    (request_id,),
+                )
+                current_scope = {row[0] for row in cursor}
+                if len(pickup_scope) != len(current_scope) or set(pickup_scope) != current_scope:
+                    raise HTTPException(409, "Pickup items changed. Refresh and try again.")
+                if not set(request.asset_ids).issubset(current_scope):
+                    raise HTTPException(400, "Selected items are outside the pickup list.")
+                selected = set(request.asset_ids)
+                not_taken_ids = [asset_id for asset_id in pickup_scope if asset_id not in selected]
 
             for asset_id in request.asset_ids:
                 cursor.execute(
@@ -1342,6 +1417,16 @@ def declare_checkout(
                     ),
                 )
 
+            if not_taken_ids:
+                cursor.execute(
+                    """
+                    UPDATE request_items
+                    SET item_status = 'NOT_TAKEN', pickup_declined_at = now()
+                    WHERE request_id = %s AND asset_id = ANY(%s::uuid[])
+                    """,
+                    (request_id, not_taken_ids),
+                )
+
             cursor.execute(
                 """
                 SELECT COUNT(*) FILTER (
@@ -1357,7 +1442,10 @@ def declare_checkout(
 
             new_status = current_status
             if current_status != "RETURN_PENDING":
-                new_status = "CHECKED_OUT" if taken_count else "APPROVED"
+                if taken_count:
+                    new_status = "CHECKED_OUT"
+                elif pickup_scope is not None:
+                    new_status = "COMPLETED"
 
             cursor.execute(
                 """
@@ -1379,6 +1467,7 @@ def declare_checkout(
         "request_id": request_id,
         "status": new_status,
         "declared_asset_ids": request.asset_ids,
+        "not_taken_asset_ids": not_taken_ids,
     }
 
 

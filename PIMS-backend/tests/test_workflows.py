@@ -45,6 +45,8 @@ class Workflows(TestCase):
                         "20261216_dashboard_inventory_summary.sql").read_text())
             db.execute((Path(__file__).parents[1] / "migrations" /
                         "20261218_request_history_archive.sql").read_text())
+            db.execute((Path(__file__).parents[1] / "migrations" /
+                        "20261219_request_pickup_not_taken.sql").read_text())
         cls.client = TestClient(app)
 
     @classmethod
@@ -95,6 +97,48 @@ class Workflows(TestCase):
             selected = items
         return self.call(f'/requests/{request}/items/finish', actor,
                          {'decision':'APPROVED','request_item_id':selected,'finish_scope':items}, expected)
+
+    def test_finish_pickup_closes_unselected_items_without_moving_them(self):
+        asset_ids = self.assets[:2]
+        request = self.request(asset_ids)
+        request_id = request['request_id']
+        item_ids = [item['request_item_id'] for item in request['items']]
+        self.finish(request_id, item_ids)
+        route = f'/requests/{request_id}/checkout/finish'
+        self.call(route, payload={'asset_ids': asset_ids[:1], 'pickup_scope': asset_ids[:1]}, expected=409)
+        self.call(route, 'other', {'asset_ids': asset_ids[:1], 'pickup_scope': asset_ids}, expected=403)
+        with psycopg.connect(DSN) as db:
+            original = db.execute("SELECT status, current_possession_id, kit_id FROM assets WHERE asset_id=%s", (asset_ids[1],)).fetchone()
+        result = self.call(route, payload={'asset_ids': asset_ids[:1], 'pickup_scope': asset_ids})
+        self.assertEqual(result['status'], 'CHECKED_OUT')
+        self.assertEqual(result['not_taken_asset_ids'], asset_ids[1:])
+        self.call(route, payload={'asset_ids': asset_ids[:1], 'pickup_scope': asset_ids}, expected=409)
+        with psycopg.connect(DSN) as db:
+            self.assertEqual(db.execute("SELECT status, current_possession_id, kit_id FROM assets WHERE asset_id=%s", (asset_ids[1],)).fetchone(), original)
+            self.assertEqual(db.execute("SELECT count(*) FROM asset_movements WHERE asset_id=%s", (asset_ids[1],)).fetchone()[0], 0)
+
+        item_statuses = {
+            item['asset_id']: item['item_status']
+            for item in self.call('/requests/history')['items'][0]['items']
+        }
+        self.assertEqual(item_statuses, {asset_ids[0]: 'TAKEN', asset_ids[1]: 'NOT_TAKEN'})
+        self.call('/requests/pickup-outcomes', expected=403)
+        self.assertEqual(self.call('/requests/pickup-outcomes', 'manager')[0]['asset_code'], 'A1')
+        self.assertEqual(self.call('/requests/pickup-outcomes', 'admin')[0]['asset_code'], 'A1')
+
+    def test_finish_pickup_can_mark_all_items_not_taken(self):
+        asset_ids = self.assets[:1]
+        request = self.request(asset_ids)
+        request_id = request['request_id']
+        self.finish(request_id, [request['items'][0]['request_item_id']])
+        result = self.call(
+            f'/requests/{request_id}/checkout/finish',
+            payload={'asset_ids': [], 'pickup_scope': asset_ids},
+        )
+        self.assertEqual(result['status'], 'COMPLETED')
+        self.assertEqual(result['not_taken_asset_ids'], asset_ids)
+        self.assertEqual(self.call('/requests/my-actions'), [])
+        self.assertEqual(self.call('/requests/pickup-outcomes', 'second'), [])
 
     def test_inventory_contracts_and_empty_kit(self):
         for actor in ('user','manager','admin','developer'):

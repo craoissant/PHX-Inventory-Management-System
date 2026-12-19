@@ -3,8 +3,11 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
+import { withRequestTimeout } from '../lib/requestTimeout'
 import { useApiQuery } from '../lib/useApiQuery'
 import './Requests.css'
+
+const SUBMISSION_TIMEOUT_MS = 30000
 
 function getAssetDisplayName(asset) {
   return asset?.name || asset?.asset_code || 'Unknown asset'
@@ -70,6 +73,7 @@ export default function Requests() {
   const [neededFrom, setNeededFrom] = useState('')
   const [neededUntil, setNeededUntil] = useState('')
   const [creating, setCreating] = useState(false)
+  const [submissionUnconfirmed, setSubmissionUnconfirmed] = useState(false)
   const refreshing = assetsQuery.isFetching || kitsQuery.isFetching
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -198,7 +202,9 @@ export default function Requests() {
 
   async function handleCreateRequest(event) {
     event.preventDefault()
+    if (creating) return
     setError('')
+    setSubmissionUnconfirmed(false)
     setSuccess('')
 
     if (!currentPerson) {
@@ -224,7 +230,8 @@ export default function Requests() {
     setCreating(true)
 
     try {
-      const data = await apiFetch('/api/requests', {
+      const data = await withRequestTimeout((signal) => apiFetch('/api/requests', {
+        signal,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -236,7 +243,7 @@ export default function Requests() {
           needed_from: dateStartIso(neededFrom),
           needed_until: dateEndIso(neededUntil),
         }),
-      })
+      }), SUBMISSION_TIMEOUT_MS)
 
       setSuccess(
         `Request ${data.request_id} created successfully.`
@@ -249,14 +256,17 @@ export default function Requests() {
       setNeededFrom('')
       setNeededUntil('')
       clearEquipmentFilters()
-
-      await loadData()
     } catch (err) {
       console.error('Failed to create request:', err)
 
-      setError(
-        err.message || 'Failed to create request.'
-      )
+      if (err.status >= 400 && err.status < 500 && err.status !== 408) {
+        setError(typeof err.detail === 'string'
+          ? err.detail
+          : 'Your request couldn’t be submitted. Please try again.')
+      } else {
+        setSubmissionUnconfirmed(true)
+        setError('We couldn’t confirm whether your request was submitted. Check Request History before sending again.')
+      }
     } finally {
       setCreating(false)
     }
@@ -293,9 +303,9 @@ export default function Requests() {
         </div>
       </header>
 
-      {(error || loadError) && (
+      {(loadError || (!reviewing && error)) && (
         <div className="request-message request-message-error" role="alert">
-          {error || loadError}
+          {loadError || error}
         </div>
       )}
 
@@ -556,6 +566,15 @@ export default function Requests() {
                         />
                       </label>
                     </div>
+
+                    {error && (
+                      <div className="request-message request-message-error" role="alert">
+                        {error}
+                        {submissionUnconfirmed && (
+                          <> <Link to="/requests/history" target="_blank" rel="noopener">Open Request History in a new tab</Link></>
+                        )}
+                      </div>
+                    )}
 
                     <button
                       type="submit"

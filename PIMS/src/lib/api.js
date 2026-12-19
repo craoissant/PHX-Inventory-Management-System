@@ -40,9 +40,14 @@ export async function apiFetch(path, { accessToken, ...options } = {}) {
       body: errorBody,
     })
 
-    throw new Error(
-      `API request failed (${response.status}): ${errorBody}`
-    )
+    const error = new Error(`API request failed (${response.status}): ${errorBody}`)
+    error.status = response.status
+    try {
+      error.detail = JSON.parse(errorBody)?.detail
+    } catch {
+      // A proxy may return a non-JSON error response.
+    }
+    throw error
   }
 
   const method = options.method?.toUpperCase() ?? 'GET'

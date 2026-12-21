@@ -453,6 +453,42 @@ def get_requests(current_user=Depends(get_current_user)):
     return _read_requests(current_user, _request_visibility(current_user))
 
 
+@router.get("/equipment")
+def request_equipment(current_user=Depends(get_current_user)):
+    _request_visibility(current_user)
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                WITH kit_choices AS (
+                    SELECT k.kit_id, k.kit_code, k.kit_name
+                    FROM kits k JOIN teams t ON t.team_id = k.team_id
+                ),
+                equipment AS (
+                    SELECT a.asset_id, a.asset_code, a.name, a.make, a.model,
+                           a.serial_number, a.asset_type, a.kit_id,
+                           a.status = 'AVAILABLE'
+                               AND a.current_possession_id IS DISTINCT FROM %s AS eligible
+                    FROM assets a
+                    JOIN teams t ON t.team_id = a.team_id
+                    JOIN kit_choices k ON k.kit_id = a.kit_id
+                )
+                SELECT jsonb_build_object(
+                    'kits', COALESCE((
+                        SELECT jsonb_agg(to_jsonb(k) ORDER BY k.kit_code, k.kit_id)
+                        FROM kit_choices k
+                    ), '[]'::jsonb),
+                    'assets', COALESCE((
+                        SELECT jsonb_agg(to_jsonb(a) ORDER BY a.asset_code)
+                        FROM equipment a
+                    ), '[]'::jsonb)
+                )
+                """,
+                (current_user["person_id"],),
+            )
+            return cursor.fetchone()[0]
+
+
 @router.get("/action-summary")
 def action_summary(current_user=Depends(get_current_user)):
     _request_visibility(current_user)
@@ -938,43 +974,19 @@ def create_request(
             # CREATE REQUEST ITEMS
             # ------------------------------------------------
 
-            items = []
-
-            for asset_id in asset_ids:
-                cursor.execute(
-                    """
-                    INSERT INTO request_items (
-                        request_id,
-                        asset_id,
-                        item_status,
-                        approval_status
-                    )
-                    VALUES (
-                        %s,
-                        %s,
-                        'REQUESTED',
-                        'PENDING'
-                    )
-                    RETURNING
-                        request_item_id,
-                        asset_id,
-                        item_status
-                    """,
-                    (
-                        created_request[0],
-                        asset_id,
-                    ),
-                )
-
-                item = cursor.fetchone()
-
-                items.append(
-                    RequestItemResponse(
-                        request_item_id=item[0],
-                        asset_id=item[1],
-                        item_status=item[2],
-                    )
-                )
+            cursor.execute(
+                """
+                INSERT INTO request_items (request_id, asset_id, item_status, approval_status)
+                SELECT %s, asset_id, 'REQUESTED', 'PENDING'
+                FROM unnest(%s::uuid[]) AS selected(asset_id)
+                RETURNING request_item_id, asset_id, item_status
+                """,
+                (created_request[0], list(asset_ids)),
+            )
+            items = [
+                RequestItemResponse(request_item_id=item_id, asset_id=asset_id, item_status=item_status)
+                for item_id, asset_id, item_status in cursor.fetchall()
+            ]
 
         connection.commit()
 

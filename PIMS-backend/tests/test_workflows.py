@@ -140,6 +140,32 @@ class Workflows(TestCase):
         self.assertEqual(self.call('/requests/my-actions'), [])
         self.assertEqual(self.call('/requests/pickup-outcomes', 'second'), [])
 
+    def test_request_picker_keeps_kit_membership_and_limits_payload(self):
+        picker = self.call('/requests/equipment', 'manager')
+        self.assertEqual({kit['kit_code'] for kit in picker['kits']}, {'E', 'G', 'K'})
+        self.assertTrue(all(set(kit) == {'kit_id', 'kit_code', 'kit_name'} for kit in picker['kits']))
+        assets = {asset['asset_code']: asset for asset in picker['assets']}
+        self.assertEqual(len(assets), 5)
+        self.assertFalse(assets['A0']['eligible'])
+        self.assertTrue(assets['A1']['eligible'])
+        self.assertNotIn('current_possession_id', assets['A0'])
+        self.assertNotIn('notes', assets['A0'])
+
+    def test_bulk_request_creates_each_unique_item_for_same_day(self):
+        response = self.call('/requests', payload={
+            'asset_ids': self.assets + [self.assets[0]],
+            'requested_kit_id': str(self.kit),
+            'needed_from': '2026-12-19T00:00:00+05:30',
+            'needed_until': '2026-12-19T23:59:59.999+05:30',
+        }, expected=201)
+        self.assertCountEqual([item['asset_id'] for item in response['items']], self.assets)
+        self.assertTrue(all(item['item_status'] == 'REQUESTED' for item in response['items']))
+        with psycopg.connect(DSN) as db:
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM request_items WHERE request_id=%s AND approval_status='PENDING'",
+                (response['request_id'],),
+            ).fetchone()[0], len(self.assets))
+
     def test_inventory_contracts_and_empty_kit(self):
         for actor in ('user','manager','admin','developer'):
             inventory = self.call('/assets', actor)

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import AppLayout from '../layouts/AppLayout'
-import StartupScreen from '../components/StartupScreen'
+import PageLoading from '../components/PageLoading'
 import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
+import { withRequestTimeout } from '../lib/requestTimeout'
 import { canReviewRequests } from '../lib/requestReview'
 import { supabase } from '../lib/supabase'
 import { loadDashboardInventory } from '../lib/dashboardInventory'
@@ -138,7 +139,17 @@ function DashboardRequestLinks({ reviewCount }) {
   )
 }
 
-function ManagerDashboard({ summary, inventoryProps }) {
+function DashboardSectionFeedback({ error, label, onRetry }) {
+  if (!error) return <PageLoading message={`Loading ${label}…`} compact />
+  return (
+    <div className="dashboard-state dashboard-error">
+      <p role="alert">Unable to load {label}.</p>
+      <button type="button" className="dashboard-refresh" onClick={onRetry}>Retry</button>
+    </div>
+  )
+}
+
+function ManagerDashboard({ summary, summaryError, inventoryProps }) {
   return (
     <div className="dashboard-page">
       <div className="dashboard-header">
@@ -155,23 +166,27 @@ function ManagerDashboard({ summary, inventoryProps }) {
 
       <DashboardRequestLinks reviewCount={summary?.review_count ?? 0} />
 
-      <div className="dashboard-grid">
-        <RequestQueue
-          title="Requests pending"
-          requests={summary.pending.items}
-          count={summary.pending.count}
-          emptyMessage="No pending requests."
-        />
-        <RequestQueue
-          title="Requests approved"
-          requests={summary.approved.items}
-          count={summary.approved.count}
-          emptyMessage="No approved requests."
-        />
-        <p className="dashboard-subtitle dashboard-card-wide">
-          Total requests: {summary.total}
-        </p>
-      </div>
+      {summary && !summaryError ? (
+        <div className="dashboard-grid">
+          <RequestQueue
+            title="Requests pending"
+            requests={summary.pending.items}
+            count={summary.pending.count}
+            emptyMessage="No pending requests."
+          />
+          <RequestQueue
+            title="Requests approved"
+            requests={summary.approved.items}
+            count={summary.approved.count}
+            emptyMessage="No approved requests."
+          />
+          <p className="dashboard-subtitle dashboard-card-wide">
+            Total requests: {summary.total}
+          </p>
+        </div>
+      ) : (
+        <DashboardSectionFeedback error={summaryError} label="request summary" onRetry={inventoryProps.onRefresh} />
+      )}
 
       <div className="dashboard-inventory-section">
         <InventoryDashboard embedded {...inventoryProps} />
@@ -186,12 +201,11 @@ export default function Dashboard() {
   const reviewer = canReviewRequests(pimsUser)
   const [summary, setSummary] = useState(null)
   const [inventory, setInventory] = useState(null)
-  const [requests, setRequests] = useState([])
-  const [movements, setMovements] = useState([])
+  const [requests, setRequests] = useState(null)
+  const [movements, setMovements] = useState(null)
 
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [error, setError] = useState('')
+  const [refreshing, setRefreshing] = useState(true)
+  const [errors, setErrors] = useState({})
 
   const [attempt, setAttempt] = useState(0)
 
@@ -199,20 +213,29 @@ export default function Dashboard() {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)])
 
-    async function loadDashboard() {
-      setRefreshing(true)
+    async function loadSection(section, read, setData) {
       try {
-        setError('')
+        const result = await read()
+        if (result.error) throw result.error
+        if (!controller.signal.aborted) setData(result.data)
+      } catch (error) {
+        if (controller.signal.aborted) return
+        console.error(`Error loading dashboard ${section}:`, error)
+        setErrors((current) => ({ ...current, [section]: true }))
+      }
+    }
 
-        const [
-          inventoryResult,
-          requestsResult,
-          movementsResult,
-          requestSummary,
-        ] = await Promise.all([
-          loadDashboardInventory(supabase, signal),
-
-          reviewer ? { data: [] } : supabase
+    const inventoryJob = loadSection('inventory', () => loadDashboardInventory(supabase, signal), setInventory)
+    const requestJob = reviewer
+      ? loadSection('summary', async () => ({
+          data: await withRequestTimeout(
+            (requestSignal) => apiFetch('/api/requests/dashboard-summary', {
+              signal: AbortSignal.any([controller.signal, requestSignal]),
+            }),
+            20000
+          ),
+        }), setSummary)
+      : loadSection('requests', () => supabase
             .from('requests')
             .select(`
               request_id,
@@ -227,9 +250,8 @@ export default function Dashboard() {
             `)
             .order('created_at', {
               ascending: false,
-            }).abortSignal(signal),
-
-          supabase
+            }).abortSignal(signal), setRequests)
+    const movementsJob = loadSection('movements', () => supabase
             .from('asset_movements')
             .select(`
               movement_id, movement_type, from_status, to_status, notes, created_at,
@@ -244,69 +266,26 @@ export default function Dashboard() {
               ascending: false,
             })
             .limit(10)
-            .abortSignal(signal),
-          reviewer ? apiFetch('/api/requests/dashboard-summary', { signal }) : null,
-        ])
+            .abortSignal(signal), setMovements)
 
-        if (controller.signal.aborted) return
-
-        if (inventoryResult.error) {
-          throw inventoryResult.error
-        }
-
-        if (requestsResult.error) {
-          throw requestsResult.error
-        }
-
-        if (movementsResult.error) {
-          throw movementsResult.error
-        }
-
-        setSummary(requestSummary)
-        setInventory(inventoryResult.data)
-        setRequests(requestsResult.data ?? [])
-        setMovements(movementsResult.data ?? [])
-      } catch (loadError) {
-        if (controller.signal.aborted) return
-        console.error(
-          'Error loading dashboard:',
-          loadError
-        )
-
-        setError(
-          loadError.message ||
-            'Failed to load dashboard.'
-        )
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false)
-          setRefreshing(false)
-        }
-      }
-    }
-
-    loadDashboard()
+    void Promise.all([inventoryJob, requestJob, movementsJob]).then(() => {
+      if (!controller.signal.aborted) setRefreshing(false)
+    })
     return () => controller.abort()
   }, [attempt, reviewer])
 
   function refresh() {
-    if (error) setLoading(true)
-    setError('')
+    setErrors({})
     setRefreshing(true)
     setAttempt((count) => count + 1)
   }
 
-  if (error) return <StartupScreen message="Unable to load the dashboard." onRetry={refresh} />
-  if (loading || !inventory || (reviewer && !summary)) {
-    return <StartupScreen message="Loading dashboard…" />
-  }
-
-  const inventoryProps = { inventory, requests, movements, refreshing, onRefresh: refresh }
+  const inventoryProps = { inventory, requests, movements, errors, refreshing, onRefresh: refresh }
 
   return (
     <AppLayout>
       {reviewer ? (
-        <ManagerDashboard summary={summary} inventoryProps={inventoryProps} />
+        <ManagerDashboard summary={summary} summaryError={errors.summary} inventoryProps={inventoryProps} />
       ) : (
         <InventoryDashboard {...inventoryProps} />
       )}
@@ -314,7 +293,7 @@ export default function Dashboard() {
   )
 }
 
-function InventoryDashboard({ embedded = false, inventory, requests, movements, refreshing, onRefresh }) {
+function InventoryDashboard({ embedded = false, inventory, requests, movements, errors, refreshing, onRefresh }) {
   const totalAssets = inventory?.total_assets ?? 0
   const statusCounts = inventory?.status_counts ?? {}
   const attentionCount = ['DAMAGED', 'MISSING', 'LOST', 'IN_SERVICE']
@@ -322,12 +301,12 @@ function InventoryDashboard({ embedded = false, inventory, requests, movements, 
   const phxAssets = inventory?.team_counts?.PHX ?? 0
   const mgxAssets = inventory?.team_counts?.MGX ?? 0
 
-  const pendingRequests = requests.filter(
+  const pendingRequests = (requests ?? []).filter(
     (request) =>
       request.status === 'PENDING'
   )
 
-  const approvedRequests = requests.filter(
+  const approvedRequests = (requests ?? []).filter(
     (request) =>
       request.status === 'APPROVED'
   )
@@ -373,148 +352,156 @@ function InventoryDashboard({ embedded = false, inventory, requests, movements, 
         </>
       )}
 
-      <div className="dashboard-stat-grid">
+      {inventory && !errors.inventory ? (
+        <div className="dashboard-stat-grid">
 
-        <div className="dashboard-stat-card">
-          <span>Total Assets</span>
-          <strong>{totalAssets}</strong>
+          <div className="dashboard-stat-card">
+            <span>Total Assets</span>
+            <strong>{totalAssets}</strong>
+          </div>
+
+          <div className="dashboard-stat-card">
+            <span>Available</span>
+            <strong>
+              {statusCounts.AVAILABLE || 0}
+            </strong>
+          </div>
+
+          <div className="dashboard-stat-card">
+            <span>Checked Out</span>
+            <strong>
+              {statusCounts.CHECKED_OUT || 0}
+            </strong>
+          </div>
+
+          <div className="dashboard-stat-card">
+            <span>Borrowed</span>
+            <strong>
+              {statusCounts.BORROWED || 0}
+            </strong>
+          </div>
+
+          <div className="dashboard-stat-card dashboard-stat-attention">
+            <span>Attention</span>
+            <strong>{attentionCount}</strong>
+          </div>
+
         </div>
-
-        <div className="dashboard-stat-card">
-          <span>Available</span>
-          <strong>
-            {statusCounts.AVAILABLE || 0}
-          </strong>
-        </div>
-
-        <div className="dashboard-stat-card">
-          <span>Checked Out</span>
-          <strong>
-            {statusCounts.CHECKED_OUT || 0}
-          </strong>
-        </div>
-
-        <div className="dashboard-stat-card">
-          <span>Borrowed</span>
-          <strong>
-            {statusCounts.BORROWED || 0}
-          </strong>
-        </div>
-
-        <div className="dashboard-stat-card dashboard-stat-attention">
-          <span>Attention</span>
-          <strong>{attentionCount}</strong>
-        </div>
-
-      </div>
+      ) : (
+        <DashboardSectionFeedback error={errors.inventory} label="inventory totals" onRetry={onRefresh} />
+      )}
 
       <div className="dashboard-grid">
 
-        <section className="dashboard-card">
+        {inventory && !errors.inventory && (
+          <>
+            <section className="dashboard-card">
 
-          <div className="dashboard-card-header">
+              <div className="dashboard-card-header">
 
-            <div>
-              <p className="dashboard-card-eyebrow">
-                INVENTORY
-              </p>
+                <div>
+                  <p className="dashboard-card-eyebrow">
+                    INVENTORY
+                  </p>
 
-              <h2>Status Overview</h2>
-            </div>
+                  <h2>Status Overview</h2>
+                </div>
 
-            <Link to="/assets">
-              View Assets
-            </Link>
-
-          </div>
-
-          <div className="dashboard-status-list">
-
-            {STATUS_ORDER.map((status) => (
-              <div
-                key={status}
-                className="dashboard-status-row"
-              >
-
-                <span>
-                  {formatStatus(status)}
-                </span>
-
-                <strong>
-                  {statusCounts[status] || 0}
-                </strong>
+                <Link to="/assets">
+                  View Assets
+                </Link>
 
               </div>
-            ))}
 
-          </div>
+              <div className="dashboard-status-list">
 
-        </section>
+                {STATUS_ORDER.map((status) => (
+                  <div
+                    key={status}
+                    className="dashboard-status-row"
+                  >
 
-        <section className="dashboard-card">
+                    <span>
+                      {formatStatus(status)}
+                    </span>
 
-          <div className="dashboard-card-header">
+                    <strong>
+                      {statusCounts[status] || 0}
+                    </strong>
 
-            <div>
-              <p className="dashboard-card-eyebrow">
-                TEAMS
-              </p>
+                  </div>
+                ))}
 
-              <h2>Inventory Distribution</h2>
-            </div>
-
-            <Link to="/kits">
-              View Kits
-            </Link>
-
-          </div>
-
-          <div className="dashboard-team-list">
-
-            <div className="dashboard-team-row">
-
-              <div>
-                <strong>PHX</strong>
-                <span>Photographix</span>
               </div>
 
-              <strong>{phxAssets}</strong>
+            </section>
 
-            </div>
+            <section className="dashboard-card">
 
-            <div className="dashboard-team-row">
+              <div className="dashboard-card-header">
 
-              <div>
-                <strong>MGX</strong>
-                <span>Motiongraphix</span>
+                <div>
+                  <p className="dashboard-card-eyebrow">
+                    TEAMS
+                  </p>
+
+                  <h2>Inventory Distribution</h2>
+                </div>
+
+                <Link to="/kits">
+                  View Kits
+                </Link>
+
               </div>
 
-              <strong>{mgxAssets}</strong>
+              <div className="dashboard-team-list">
 
-            </div>
+                <div className="dashboard-team-row">
 
-          </div>
+                  <div>
+                    <strong>PHX</strong>
+                    <span>Photographix</span>
+                  </div>
 
-          <div className="dashboard-kit-summary">
+                  <strong>{phxAssets}</strong>
 
-            <div>
-              <span>Active Kits</span>
-              <strong>{activeKits}</strong>
-            </div>
+                </div>
 
-            <div>
-              <span>Individual</span>
-              <strong>{individualKits}</strong>
-            </div>
+                <div className="dashboard-team-row">
 
-            <div>
-              <span>General</span>
-              <strong>{generalKits}</strong>
-            </div>
+                  <div>
+                    <strong>MGX</strong>
+                    <span>Motiongraphix</span>
+                  </div>
 
-          </div>
+                  <strong>{mgxAssets}</strong>
 
-        </section>
+                </div>
+
+              </div>
+
+              <div className="dashboard-kit-summary">
+
+                <div>
+                  <span>Active Kits</span>
+                  <strong>{activeKits}</strong>
+                </div>
+
+                <div>
+                  <span>Individual</span>
+                  <strong>{individualKits}</strong>
+                </div>
+
+                <div>
+                  <span>General</span>
+                  <strong>{generalKits}</strong>
+                </div>
+
+              </div>
+
+            </section>
+          </>
+        )}
 
         {!embedded && (
           <section className="dashboard-card dashboard-card-wide">
@@ -535,79 +522,85 @@ function InventoryDashboard({ embedded = false, inventory, requests, movements, 
 
             </div>
 
-            <div className="dashboard-request-summary">
+            {requests && !errors.requests ? (
+              <>
+                <div className="dashboard-request-summary">
 
-              <div>
-                <span>Pending</span>
-                <strong>
-                  {pendingRequests.length}
-                </strong>
-              </div>
+                  <div>
+                    <span>Pending</span>
+                    <strong>
+                      {pendingRequests.length}
+                    </strong>
+                  </div>
 
-              <div>
-                <span>Approved</span>
-                <strong>
-                  {approvedRequests.length}
-                </strong>
-              </div>
+                  <div>
+                    <span>Approved</span>
+                    <strong>
+                      {approvedRequests.length}
+                    </strong>
+                  </div>
 
-              <div>
-                <span>Total Requests</span>
-                <strong>
-                  {requests.length}
-                </strong>
-              </div>
+                  <div>
+                    <span>Total Requests</span>
+                    <strong>
+                      {requests.length}
+                    </strong>
+                  </div>
 
-            </div>
+                </div>
 
-            {pendingRequests.length === 0 ? (
-              <div className="dashboard-empty">
-                No pending requests.
-              </div>
+                {pendingRequests.length === 0 ? (
+                  <div className="dashboard-empty">
+                    No pending requests.
+                  </div>
+                ) : (
+                  <div className="dashboard-request-list">
+
+                    {pendingRequests
+                      .slice(0, 5)
+                      .map((request) => (
+                        <div
+                          key={request.request_id}
+                          className="dashboard-request-row"
+                        >
+
+                          <div>
+                            <strong>
+                              Request #
+                              {request.request_id.slice(
+                                0,
+                                8
+                              )}
+                            </strong>
+
+                            <span>
+                              {formatPerson(
+                                request.requester
+                              )}
+                            </span>
+                          </div>
+
+                          <div>
+                            <span>
+                              {request.purpose ||
+                                'No purpose provided'}
+                            </span>
+
+                            <small>
+                              {formatDate(
+                                request.created_at
+                              )}
+                            </small>
+                          </div>
+
+                        </div>
+                      ))}
+
+                  </div>
+                )}
+              </>
             ) : (
-              <div className="dashboard-request-list">
-
-                {pendingRequests
-                  .slice(0, 5)
-                  .map((request) => (
-                    <div
-                      key={request.request_id}
-                      className="dashboard-request-row"
-                    >
-
-                      <div>
-                        <strong>
-                          Request #
-                          {request.request_id.slice(
-                            0,
-                            8
-                          )}
-                        </strong>
-
-                        <span>
-                          {formatPerson(
-                            request.requester
-                          )}
-                        </span>
-                      </div>
-
-                      <div>
-                        <span>
-                          {request.purpose ||
-                            'No purpose provided'}
-                        </span>
-
-                        <small>
-                          {formatDate(
-                            request.created_at
-                          )}
-                        </small>
-                      </div>
-
-                    </div>
-                  ))}
-
-              </div>
+              <DashboardSectionFeedback error={errors.requests} label="request queue" onRetry={onRefresh} />
             )}
 
           </section>
@@ -631,7 +624,9 @@ function InventoryDashboard({ embedded = false, inventory, requests, movements, 
 
           </div>
 
-          {movements.length === 0 ? (
+          {!movements || errors.movements ? (
+            <DashboardSectionFeedback error={errors.movements} label="recent movements" onRetry={onRefresh} />
+          ) : movements.length === 0 ? (
             <div className="dashboard-empty">
               No asset movements recorded yet.
             </div>

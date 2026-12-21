@@ -38,3 +38,14 @@ test('atomic declaration keeps inventory cache until custody changes', () => {
   assert.equal(invalidated('/api/assets'), true)
   queryClient.clear()
 })
+
+test('request picker refreshes after pickup or custody changes', () => {
+  const picker = '/api/requests/equipment'
+  seed([picker, '/api/assets'])
+  invalidateAfterWrite('/api/requests')
+  assert.equal(invalidated(picker), false)
+  invalidateAfterWrite('/api/requests/id/checkout/finish')
+  assert.equal(invalidated(picker), true)
+  assert.equal(invalidated('/api/assets'), true)
+  queryClient.clear()
+})

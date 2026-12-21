@@ -57,11 +57,10 @@ function dateEndIso(value) {
 }
 
 export default function Requests() {
-  const assetsQuery = useApiQuery('/api/assets')
-  const kitsQuery = useApiQuery('/api/kits')
-  const assets = assetsQuery.data ?? []
-  const kits = kitsQuery.data ?? []
-  const loadError = assetsQuery.error?.message || kitsQuery.error?.message
+  const equipmentQuery = useApiQuery('/api/requests/equipment')
+  const assets = equipmentQuery.data?.assets ?? []
+  const kits = equipmentQuery.data?.kits ?? []
+  const loadError = equipmentQuery.error?.message
   const { pimsUser: currentPerson } = useAuth()
   const [selectedAssets, setSelectedAssets] = useState([])
   const [selectedKitId, setSelectedKitId] = useState('')
@@ -74,19 +73,12 @@ export default function Requests() {
   const [neededUntil, setNeededUntil] = useState('')
   const [creating, setCreating] = useState(false)
   const [submissionUnconfirmed, setSubmissionUnconfirmed] = useState(false)
-  const refreshing = assetsQuery.isFetching || kitsQuery.isFetching
+  const refreshing = equipmentQuery.isFetching
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
-  const availableAssets = useMemo(() => {
-    if (!currentPerson) return []
-
-    return assets.filter(
-      (asset) =>
-        asset.status === 'AVAILABLE' &&
-        asset.current_possession_id !== currentPerson.person_id
-    )
-  }, [assets, currentPerson])
+  const availableAssets = useMemo(() => assets.filter((asset) => asset.eligible), [assets])
+  const kitsById = useMemo(() => new Map(kits.map((kit) => [kit.kit_id, kit])), [kits])
 
   const assetsById = useMemo(
     () => new Map(assets.map((asset) => [asset.asset_id, asset])),
@@ -138,8 +130,8 @@ export default function Requests() {
         asset.model,
         asset.serial_number,
         asset.asset_type,
-        asset.kit?.kit_code,
-        asset.kit?.kit_name,
+        kitsById.get(asset.kit_id)?.kit_code,
+        kitsById.get(asset.kit_id)?.kit_name,
       ]
         .filter(Boolean)
         .join(' ')
@@ -147,7 +139,7 @@ export default function Requests() {
 
       return searchable.includes(query)
     })
-  }, [availableAssets, assetSearch, assetType, kitFilter])
+  }, [availableAssets, assetSearch, assetType, kitFilter, kitsById])
 
   const hasEquipmentFilters = Boolean(assetSearch || assetType || kitFilter)
 
@@ -160,10 +152,7 @@ export default function Requests() {
 
   async function loadData() {
     setError('')
-    await Promise.all([
-      assetsQuery.refetch({ cancelRefetch: false }),
-      kitsQuery.refetch({ cancelRefetch: false }),
-    ])
+    await equipmentQuery.refetch({ cancelRefetch: false })
   }
 
   function handleKitChange(kitId) {
@@ -174,13 +163,8 @@ export default function Requests() {
       return
     }
 
-    const kitAssetIds = assets
-      .filter(
-        (asset) =>
-          asset.kit_id === kitId &&
-          asset.status === 'AVAILABLE' &&
-          asset.current_possession_id !== currentPerson?.person_id
-      )
+    const kitAssetIds = availableAssets
+      .filter((asset) => asset.kit_id === kitId)
       .map((asset) => asset.asset_id)
 
     setSelectedAssets(kitAssetIds)
@@ -273,7 +257,7 @@ export default function Requests() {
   }
 
 
-  if (assetsQuery.isPending || kitsQuery.isPending) {
+  if (equipmentQuery.isPending) {
     return <PageLoading message="Loading request equipment…" />
   }
 

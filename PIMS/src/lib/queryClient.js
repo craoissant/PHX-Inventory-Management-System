@@ -12,10 +12,12 @@ export function invalidateAfterWrite(path) {
   const assetWrite = path.startsWith('/api/assets')
   if (!requestWrite && !assetWrite) return
 
-  const inventoryChanged = assetWrite || (requestWrite && /\/(checkout|return\/(verify|finish))$/.test(path))
+  const inventoryChanged = assetWrite || (requestWrite && /\/(checkout(\/finish)?|return\/(verify|finish))$/.test(path))
   void queryClient.invalidateQueries({
-    predicate: ({ queryKey: [, resource] }) =>
-      resource.startsWith('/api/requests') ||
-      (inventoryChanged && (resource.startsWith('/api/assets') || resource.startsWith('/api/kits'))),
+    predicate: ({ queryKey: [, resource] }) => {
+      if (resource === '/api/requests/equipment') return inventoryChanged
+      return resource.startsWith('/api/requests') ||
+        (inventoryChanged && (resource.startsWith('/api/assets') || resource.startsWith('/api/kits')))
+    },
   })
 }

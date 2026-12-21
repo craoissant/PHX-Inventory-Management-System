@@ -817,6 +817,56 @@ def get_request(
 # CREATE REQUEST
 # ============================================================
 
+def _request_creation_response(row, items):
+    return RequestResponse(
+        request_id=row[0],
+        requested_by=row[1],
+        status=row[2],
+        purpose=row[3],
+        needed_from=row[4],
+        needed_until=row[5],
+        request_type=row[6],
+        requested_kit_id=row[7],
+        items=[
+            RequestItemResponse(request_item_id=item_id, asset_id=asset_id, item_status=item_status)
+            for item_id, asset_id, item_status in items
+        ],
+    )
+
+
+def _find_submission(cursor, requester_id, request, asset_ids):
+    # Serialize retries of the same submission, including while the first write is in flight.
+    cursor.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (f"request-submission:{requester_id}:{request.submission_id}",),
+    )
+    cursor.execute(
+        """
+        SELECT request_id, requested_by, status, purpose, needed_from, needed_until,
+               request_type, requested_kit_id
+        FROM requests WHERE requested_by = %s AND submission_id = %s
+        FOR KEY SHARE
+        """,
+        (requester_id, request.submission_id),
+    )
+    existing = cursor.fetchone()
+    if existing is None:
+        return None
+
+    cursor.execute(
+        "SELECT request_item_id, asset_id, item_status FROM request_items WHERE request_id = %s",
+        (existing[0],),
+    )
+    items = cursor.fetchall()
+    if (
+        (existing[3], existing[4], existing[5], existing[7])
+        != (request.purpose, request.needed_from, request.needed_until, request.requested_kit_id)
+        or {item[1] for item in items} != asset_ids
+    ):
+        raise HTTPException(409, "This submission was already used for different request details.")
+    return _request_creation_response(existing, items)
+
+
 @router.post(
     "",
     response_model=RequestResponse,
@@ -827,153 +877,61 @@ def create_request(
     current_user=Depends(get_current_user),
 ):
     requester_id = current_user["person_id"]
-
-    if not request.asset_ids:
-        raise HTTPException(
-            status_code=400,
-            detail="Request must contain at least one asset.",
-        )
+    asset_ids = set(request.asset_ids)
+    if not asset_ids:
+        raise HTTPException(400, "Request must contain at least one asset.")
 
     with get_connection() as connection:
         with connection.cursor() as cursor:
-
-            # ------------------------------------------------
-            # VALIDATE REQUESTED KIT
-            # ------------------------------------------------
+            if request.submission_id is not None:
+                existing = _find_submission(cursor, requester_id, request, asset_ids)
+                if existing is not None:
+                    return existing
 
             if request.requested_kit_id:
                 cursor.execute(
-                    """
-                    SELECT kit_id
-                    FROM kits
-                    WHERE kit_id = %s
-                      AND active = TRUE
-                    """,
+                    "SELECT kit_id FROM kits WHERE kit_id = %s AND active = TRUE",
                     (request.requested_kit_id,),
                 )
-
                 if not cursor.fetchone():
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Requested kit does not exist or is inactive",
-                    )
-
-            # ------------------------------------------------
-            # BUILD ACTUAL REQUEST ASSET LIST
-            # ------------------------------------------------
-
-            asset_ids = set(request.asset_ids)
-
-            if not asset_ids:
-                raise HTTPException(
-                    status_code=400,
-                    detail="The request contains no assets.",
-                )
-
-            # ------------------------------------------------
-            # VALIDATE ALL ASSETS
-            # ------------------------------------------------
-
-            placeholders = ", ".join(
-                ["%s"] * len(asset_ids)
-            )
+                    raise HTTPException(400, "Requested kit does not exist or is inactive")
 
             cursor.execute(
-                f"""
-                SELECT
-                    asset_id,
-                    status,
-                    current_possession_id
+                """
+                SELECT asset_code, status, current_possession_id
                 FROM assets
-                WHERE asset_id IN ({placeholders})
+                WHERE asset_id = ANY(%s::uuid[])
+                ORDER BY asset_id
+                FOR SHARE
                 """,
-                tuple(asset_ids),
+                (list(asset_ids),),
             )
-
             assets = cursor.fetchall()
-
             if len(assets) != len(asset_ids):
-                raise HTTPException(
-                    status_code=400,
-                    detail="One or more requested assets do not exist",
-                )
-
-            for asset in assets:
-                asset_id = asset[0]
-                current_possession_id = asset[2]
-
-                if (
-                    current_possession_id is not None
-                    and str(current_possession_id) == str(requester_id)
-                ):
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            f"Asset {asset_id} is already in the "
-                            "requester's possession"
-                        ),
-                    )
-
-            # ------------------------------------------------
-            # DETERMINE REQUEST TYPE
-            # ------------------------------------------------
-
-            request_type = (
-                "KIT"
-                if request.requested_kit_id
-                else "ASSETS"
-            )
-
-            # ------------------------------------------------
-            # CREATE REQUEST
-            # ------------------------------------------------
+                raise HTTPException(400, "One or more requested assets do not exist")
+            for asset_code, asset_status, possession_id in assets:
+                if str(possession_id) == str(requester_id):
+                    raise HTTPException(400, f"Asset {asset_code} is already in your possession.")
+                if asset_status != "AVAILABLE":
+                    raise HTTPException(409, f"Asset {asset_code} is no longer available. Refresh and update your selection.")
 
             cursor.execute(
                 """
                 INSERT INTO requests (
-                    requested_by,
-                    status,
-                    purpose,
-                    needed_from,
-                    needed_until,
-                    request_type,
-                    requested_kit_id
+                    requested_by, status, purpose, needed_from, needed_until, request_type,
+                    requested_kit_id, submission_id
                 )
-                VALUES (
-                    %s,
-                    'PENDING',
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    %s
-                )
-                RETURNING
-                    request_id,
-                    requested_by,
-                    status,
-                    purpose,
-                    needed_from,
-                    needed_until,
-                    request_type,
-                    requested_kit_id
+                VALUES (%s, 'PENDING', %s, %s, %s, %s, %s, %s)
+                RETURNING request_id, requested_by, status, purpose, needed_from, needed_until,
+                          request_type, requested_kit_id
                 """,
                 (
-                    requester_id,
-                    request.purpose,
-                    request.needed_from,
-                    request.needed_until,
-                    request_type,
-                    request.requested_kit_id,
+                    requester_id, request.purpose, request.needed_from, request.needed_until,
+                    "KIT" if request.requested_kit_id else "ASSETS",
+                    request.requested_kit_id, request.submission_id,
                 ),
             )
-
             created_request = cursor.fetchone()
-
-            # ------------------------------------------------
-            # CREATE REQUEST ITEMS
-            # ------------------------------------------------
-
             cursor.execute(
                 """
                 INSERT INTO request_items (request_id, asset_id, item_status, approval_status)
@@ -983,24 +941,9 @@ def create_request(
                 """,
                 (created_request[0], list(asset_ids)),
             )
-            items = [
-                RequestItemResponse(request_item_id=item_id, asset_id=asset_id, item_status=item_status)
-                for item_id, asset_id, item_status in cursor.fetchall()
-            ]
-
+            response = _request_creation_response(created_request, cursor.fetchall())
         connection.commit()
-
-    return RequestResponse(
-        request_id=created_request[0],
-        requested_by=created_request[1],
-        status=created_request[2],
-        purpose=created_request[3],
-        needed_from=created_request[4],
-        needed_until=created_request[5],
-        request_type=created_request[6],
-        requested_kit_id=created_request[7],
-        items=items,
-    )
+    return response
 
 
 # ============================================================

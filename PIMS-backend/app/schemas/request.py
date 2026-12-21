@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 
 class AssetRequestCreate(BaseModel):
+    submission_id: UUID | None = None
     asset_ids: list[UUID] = Field(default_factory=list)
     requested_kit_id: UUID | None = None
     purpose: str | None = None

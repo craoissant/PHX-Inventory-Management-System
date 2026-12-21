@@ -47,6 +47,8 @@ class Workflows(TestCase):
                         "20261218_request_history_archive.sql").read_text())
             db.execute((Path(__file__).parents[1] / "migrations" /
                         "20261219_request_pickup_not_taken.sql").read_text())
+            db.execute((Path(__file__).parents[1] / "migrations" /
+                        "20261221_request_submission_id.sql").read_text())
         cls.client = TestClient(app)
 
     @classmethod
@@ -139,6 +141,42 @@ class Workflows(TestCase):
         self.assertEqual(result['not_taken_asset_ids'], asset_ids)
         self.assertEqual(self.call('/requests/my-actions'), [])
         self.assertEqual(self.call('/requests/pickup-outcomes', 'second'), [])
+
+    def test_same_submission_returns_original_even_after_availability_changes(self):
+        from app.routes.requests import create_request
+        from app.schemas.request import AssetRequestCreate
+
+        submission_id = str(uuid4())
+        payload = {'asset_ids': self.assets[:2], 'purpose': 'Retry test', 'submission_id': submission_id}
+
+        def submit(_):
+            return create_request(AssetRequestCreate(**payload), self.roles['user'])
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first, second = executor.map(submit, range(2))
+        self.assertEqual(first.request_id, second.request_id)
+        self.assertCountEqual([item.request_item_id for item in first.items],
+                              [item.request_item_id for item in second.items])
+
+        with psycopg.connect(DSN) as db:
+            db.execute("UPDATE assets SET status = 'DAMAGED' WHERE asset_id = %s", (self.assets[0],))
+            self.assertEqual(db.execute("SELECT count(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM request_items").fetchone()[0], 2)
+
+        replay = self.call('/requests', payload=payload, expected=201)
+        self.assertEqual(replay['request_id'], str(first.request_id))
+        self.call('/requests', payload={**payload, 'purpose': 'Changed'}, expected=409)
+
+    def test_unavailable_asset_rejects_entire_new_request(self):
+        with psycopg.connect(DSN) as db:
+            db.execute("UPDATE assets SET status = 'CHECKED_OUT' WHERE asset_id = %s", (self.assets[1],))
+        result = self.call('/requests', payload={
+            'asset_ids': self.assets[:2], 'submission_id': str(uuid4()),
+        }, expected=409)
+        self.assertIn('A1 is no longer available', result['detail'])
+        with psycopg.connect(DSN) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM requests").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM request_items").fetchone()[0], 0)
 
     def test_request_picker_keeps_kit_membership_and_limits_payload(self):
         picker = self.call('/requests/equipment', 'manager')

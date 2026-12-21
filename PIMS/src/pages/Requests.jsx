@@ -1,5 +1,5 @@
 import PageLoading from '../components/PageLoading'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { apiFetch } from '../lib/api'
@@ -72,6 +72,7 @@ export default function Requests() {
   const [neededFrom, setNeededFrom] = useState('')
   const [neededUntil, setNeededUntil] = useState('')
   const [creating, setCreating] = useState(false)
+  const lastSubmission = useRef(null)
   const [submissionUnconfirmed, setSubmissionUnconfirmed] = useState(false)
   const refreshing = equipmentQuery.isFetching
   const [error, setError] = useState('')
@@ -213,21 +214,48 @@ export default function Requests() {
 
     setCreating(true)
 
+    const storageKey = `pending-request-submission:${currentPerson.person_id}`
+
     try {
+      const details = {
+        asset_ids: [...selectedAssets].sort(),
+        requested_kit_id: selectedKitId || null,
+        purpose: purpose.trim() || null,
+        needed_from: dateStartIso(neededFrom),
+        needed_until: dateEndIso(neededUntil),
+      }
+      const signature = JSON.stringify(details)
+      let previous = lastSubmission.current
+      try {
+        previous = previous ?? JSON.parse(sessionStorage.getItem(storageKey))
+      } catch {
+        // An in-memory submission ID still covers retries while this form is open.
+      }
+      const submission = previous?.signature === signature
+        ? previous
+        : { signature, id: crypto.randomUUID() }
+      lastSubmission.current = submission
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(submission))
+      } catch {
+        // Storage may be unavailable in a restricted browser session.
+      }
+
       const data = await withRequestTimeout((signal) => apiFetch('/api/requests', {
         signal,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          asset_ids: selectedAssets,
-          requested_kit_id: selectedKitId || null,
-          purpose: purpose.trim() || null,
-          needed_from: dateStartIso(neededFrom),
-          needed_until: dateEndIso(neededUntil),
-        }),
+        body: JSON.stringify({ ...details, submission_id: submission.id }),
       }), SUBMISSION_TIMEOUT_MS)
+
+      lastSubmission.current = null
+      try {
+        sessionStorage.removeItem(storageKey)
+      } catch {
+        // The request has already been confirmed.
+      }
 
       setSuccess(
         `Request ${data.request_id} created successfully.`
@@ -249,7 +277,7 @@ export default function Requests() {
           : 'Your request couldn’t be submitted. Please try again.')
       } else {
         setSubmissionUnconfirmed(true)
-        setError('We couldn’t confirm whether your request was submitted. Check Request History before sending again.')
+        setError('We couldn’t confirm whether your request was submitted. Check Request History, or resend the same details to recover the original request if it was saved.')
       }
     } finally {
       setCreating(false)

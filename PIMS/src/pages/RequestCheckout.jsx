@@ -1,3 +1,4 @@
+import WorkflowAssetGrid, { WorkflowSelection } from '../components/WorkflowAssetGrid'
 import PageLoading from '../components/PageLoading'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -44,6 +45,20 @@ export default function RequestCheckout({ person }) {
       setMessage(finishingPickup
         ? `Pickup recorded. ${result.declared_asset_ids.length} taken and ${result.not_taken_asset_ids.length} not taken.`
         : 'Return sent for verification.')
+      const takenOrReturned = new Set(result.declared_asset_ids)
+      const notTaken = new Set(result.not_taken_asset_ids)
+      setRequests((current) => current.map((request) => {
+        if (request.request_id !== requestId) return request
+        return {
+          ...request,
+          status: result.status,
+          items: request.items.map((item) => {
+            if (notTaken.has(item.asset_id)) return { ...item, item_status: 'NOT_TAKEN' }
+            if (!takenOrReturned.has(item.asset_id)) return item
+            return { ...item, item_status: finishingPickup ? 'TAKEN' : 'RETURNED' }
+          }),
+        }
+      }).filter((request) => hasRequestCheckout(request, person.person_id)))
       await loadRequests()
     } catch (err) {
       setError(err.message)
@@ -111,9 +126,14 @@ function HandoffSelection({ items, action, disabled, onSubmit }) {
     <div className="request-inline-action">
       <h4>{pickingUp ? 'Ready for pickup' : 'Checked out to you'}</h4>
       <p>{pickingUp ? 'Keep checked only what you physically took.' : 'Keep checked only what you physically returned.'}</p>
-      <div className="request-check-list">
-        {items.map((item) => (
-          <label key={item.asset_id}>
+      <WorkflowSelection onSelectAll={() => setUnchecked([])}
+        onClear={() => setUnchecked(items.map((item) => item.asset_id))}
+        selectDisabled={disabled || selected.length === items.length}
+        clearDisabled={disabled || !selected.length}>
+        {selected.length} of {items.length} selected
+      </WorkflowSelection>
+      <WorkflowAssetGrid assets={items} renderAsset={(item) => (
+          <label key={item.asset_id} className="workflow-asset-tile">
             <input type="checkbox" disabled={disabled} checked={!unchecked.includes(item.asset_id)}
               onChange={(event) => {
                 const checked = event.target.checked
@@ -121,10 +141,9 @@ function HandoffSelection({ items, action, disabled, onSubmit }) {
                   ? current.filter((id) => id !== item.asset_id)
                   : [...current, item.asset_id])
               }} />
-            <span><strong>{item.asset_name}</strong> <small>· {item.asset_code}</small></span>
+            <span><strong>{item.asset_name}</strong> <small>{item.asset_code}</small></span>
           </label>
-        ))}
-      </div>
+      )} />
       <button type="button" className="request-button request-button-primary"
         disabled={disabled || (!pickingUp && selected.length === 0)}
         onClick={submit}>

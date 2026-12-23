@@ -1,0 +1,14 @@
+[project]
+name = "phx-inventory-worker"
+version = "1.0.0"
+requires-python = ">=3.13"
+dependencies = [
+    "asyncpg",
+    "cryptography",
+    "fastapi",
+    "PyJWT",
+    "python-dotenv",
+]
+
+[dependency-groups]
+dev = ["workers-py", "workers-runtime-sdk"]

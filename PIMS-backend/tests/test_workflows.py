@@ -1,4 +1,5 @@
 """Exercise HTTP routes against a disposable local PostgreSQL database."""
+import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -7,6 +8,7 @@ from unittest import TestCase
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+import asyncpg
 import psycopg
 from fastapi.testclient import TestClient
 
@@ -18,7 +20,6 @@ os.environ["DATABASE_URL"] = DSN
 os.environ["SUPABASE_URL"] = "https://example.invalid"
 
 from app.auth import get_current_user
-from app.database import pool
 from app.main import app
 
 
@@ -54,7 +55,6 @@ class Workflows(TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.client.close()
-        pool.close()
 
     def setUp(self):
         self.roles = {}
@@ -150,7 +150,7 @@ class Workflows(TestCase):
         payload = {'asset_ids': self.assets[:2], 'purpose': 'Retry test', 'submission_id': submission_id}
 
         def submit(_):
-            return create_request(AssetRequestCreate(**payload), self.roles['user'])
+            return asyncio.run(create_request(AssetRequestCreate(**payload), self.roles['user']))
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             first, second = executor.map(submit, range(2))
@@ -357,7 +357,7 @@ class Workflows(TestCase):
         self.assertEqual(self.call('/assets/'+self.assets[0])['status'],'AVAILABLE')
         def checkout():
             try:
-                declare_checkout(req['request_id'],AssetCheckoutDeclare(asset_ids=[self.assets[0]]),self.roles['user'])
+                asyncio.run(declare_checkout(req['request_id'],AssetCheckoutDeclare(asset_ids=[self.assets[0]]),self.roles['user']))
                 return 200
             except HTTPException as exc:
                 return exc.status_code
@@ -385,8 +385,10 @@ class Workflows(TestCase):
         try:
             from app.routes.requests import declare_checkout
             from app.schemas.request import AssetCheckoutDeclare
-            with self.assertRaises(psycopg.errors.RaiseException):
-                declare_checkout(req['request_id'], AssetCheckoutDeclare(asset_ids=self.assets[:2]), self.roles['user'])
+            with self.assertRaises(asyncpg.RaiseError):
+                asyncio.run(declare_checkout(
+                    req['request_id'], AssetCheckoutDeclare(asset_ids=self.assets[:2]), self.roles['user'],
+                ))
             self.assertEqual(self.call('/assets/'+self.assets[0])['status'], 'AVAILABLE')
             record = self.call('/requests/'+req['request_id'])
             self.assertEqual(record['status'], 'APPROVED')
@@ -400,7 +402,7 @@ class Workflows(TestCase):
         from app.schemas.request import AssetRequestCreate
 
         def submit(actor):
-            return create_request(AssetRequestCreate(asset_ids=[self.assets[0]]), self.roles[actor])
+            return asyncio.run(create_request(AssetRequestCreate(asset_ids=[self.assets[0]]), self.roles[actor]))
         with ThreadPoolExecutor(max_workers=2) as executor:
             first, second = executor.map(submit, ['user', 'other'])
         self.assertNotEqual(first.request_id, second.request_id)

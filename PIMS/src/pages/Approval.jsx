@@ -1,3 +1,4 @@
+import WorkflowAssetGrid, { WorkflowSelection } from '../components/WorkflowAssetGrid'
 import PageLoading from '../components/PageLoading'
 import { useEffect, useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
@@ -56,7 +57,7 @@ function ApprovalWorkspace({ currentPerson }) {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
-  async function loadData() {
+  async function loadData({ waitForPickupOutcomes = true } = {}) {
     setRefreshing(true)
     setError('')
     try {
@@ -66,7 +67,7 @@ function ApprovalWorkspace({ currentPerson }) {
       try {
         setRequests(await apiFetch('/api/requests/review-queue'))
       } finally {
-        await outcomes
+        if (waitForPickupOutcomes) await outcomes
       }
       setBulkDecisionSelections({})
       setVerifyReturnSelections({})
@@ -114,23 +115,6 @@ function ApprovalWorkspace({ currentPerson }) {
     })
   }
 
-  function toggleAllDecisionItems(requestId, request) {
-    const eligibleIds = getBulkDecisionItems(request).map(
-      (item) => item.request_item_id
-    )
-
-    const selected = bulkDecisionSelections[requestId] || []
-
-    const allSelected =
-      eligibleIds.length > 0 &&
-      eligibleIds.every((id) => selected.includes(id))
-
-    setBulkDecisionSelections((current) => ({
-      ...current,
-      [requestId]: allSelected ? [] : eligibleIds,
-    }))
-  }
-
   function toggleVerifyReturnAsset(requestId, assetId, defaultAssetIds) {
     setVerifyReturnSelections((current) => {
       const existing = current[requestId] ?? defaultAssetIds
@@ -160,7 +144,26 @@ function ApprovalWorkspace({ currentPerson }) {
         delete next[requestId]
         return next
       })
-      await loadData()
+      const verified = new Set(result.verified_asset_ids)
+      const missing = new Set(result.missing_asset_ids)
+      const selected = new Set(payload.request_item_id)
+      const scope = new Set(payload.finish_scope)
+      setRequests((current) => current.map((request) => {
+        if (request.request_id !== requestId) return request
+        return {
+          ...request,
+          status: result.status ?? result.request_status,
+          items: request.items.map((item) => {
+            if (verified.has(item.asset_id)) return { ...item, item_status: 'VERIFIED' }
+            if (missing.has(item.asset_id)) return { ...item, item_status: 'MISSING' }
+            if (path === 'items/finish' && scope.has(item.request_item_id)) {
+              return { ...item, approval_status: selected.has(item.request_item_id) ? 'APPROVED' : 'REJECTED' }
+            }
+            return item
+          }),
+        }
+      }))
+      await loadData({ waitForPickupOutcomes: false })
     } catch (err) {
       setError(err.message || 'Unable to finish the review.')
     } finally {
@@ -203,7 +206,7 @@ function ApprovalWorkspace({ currentPerson }) {
         <button
           type="button"
           className="request-button request-button-light"
-          onClick={loadData}
+          onClick={() => loadData()}
           disabled={refreshing || actionRequestId !== null}
         >
           {refreshing ? 'Refreshing…' : 'Refresh'}
@@ -262,90 +265,34 @@ function ApprovalWorkspace({ currentPerson }) {
                     Select what you want to approve. Finish decision approves checked items and denies unchecked items in your review.
                   </p>
 
-                  <div className="request-selection-bar">
-                    <span>
-                      {selected.length} of {eligible.length} selected
-                    </span>
+                  <WorkflowSelection
+                    onSelectAll={() => setBulkDecisionSelections((current) => ({
+                      ...current, [request.request_id]: eligible.map((item) => item.request_item_id),
+                    }))}
+                    onClear={() => setBulkDecisionSelections((current) => ({ ...current, [request.request_id]: [] }))}
+                    selectDisabled={busy || allSelected || !eligible.length}
+                    clearDisabled={busy || !selected.length}
+                  >
+                    {selected.length} of {eligible.length} selected
+                  </WorkflowSelection>
 
-                    <button
-                      type="button"
-                      className="request-link-button"
-                      onClick={() =>
-                        toggleAllDecisionItems(
-                          request.request_id,
-                          request
-                        )
-                      }
-                      disabled={busy}
-                    >
-                      {allSelected ? 'Clear selection' : 'Select all'}
-                    </button>
-                  </div>
-
-                  <div className="request-item-list">
-                    {request.items.map((item) => {
-                      const actionable =
-                        canDecideItem(request, item)
-
-                      const selectedItem =
-                        selected.includes(item.request_item_id)
-
-                      return (
-                        <div
-                          key={item.request_item_id}
-                          className="request-item"
-                        >
-                          <div>
-                            {actionable ? (
-                              <label className="request-check-item">
-                                <input
-                                  type="checkbox"
-                                  checked={selectedItem}
-                                  onChange={() =>
-                                    toggleBulkDecisionItem(
-                                      request.request_id,
-                                      item.request_item_id
-                                    )
-                                  }
-                                  disabled={busy}
-                                />
-
-                                <span>
-                                  <strong>
-                                    {getAssetDisplayName(item)}
-                                  </strong>
-
-                                  <small>
-                                    {item.responsible_person_name ||
-                                      (item.responsible_person_id ? 'Unknown' : 'General')}
-                                  </small>
-                                </span>
-                              </label>
-                            ) : (
-                              <div>
-                                <strong>
-                                  {getAssetDisplayName(item)}
-                                </strong>
-
-                                <span>
-                                  {item.responsible_person_name ||
-                                    (item.responsible_person_id ? 'Unknown' : 'General')}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-
-                          <span
-                            className={`request-status ${getStatusClass(
-                              item.approval_status
-                            )}`}
-                          >
-                            {formatStatus(item.approval_status)}
-                          </span>
-                        </div>
-                      )
-                    })}
-                  </div>
+                  <WorkflowAssetGrid assets={request.items} renderAsset={(item) => (
+                    <div key={item.request_item_id} className="workflow-asset-tile">
+                      {canDecideItem(request, item) ? (
+                        <label>
+                          <input type="checkbox" checked={selected.includes(item.request_item_id)}
+                            onChange={() => toggleBulkDecisionItem(request.request_id, item.request_item_id)}
+                            disabled={busy} />
+                          <span><strong>{getAssetDisplayName(item)}</strong><small>{item.asset_code}</small></span>
+                        </label>
+                      ) : (
+                        <span><strong>{getAssetDisplayName(item)}</strong><small>{item.asset_code}</small></span>
+                      )}
+                      <span className={`request-status ${getStatusClass(item.approval_status)}`}>
+                        {formatStatus(item.approval_status)}
+                      </span>
+                    </div>
+                  )} />
 
                   <label className="approval-notes">
                     Decision notes (optional)
@@ -415,37 +362,30 @@ function ApprovalWorkspace({ currentPerson }) {
                     </div>
                   </div>
 
-                  <div className="request-selection-bar">
-                    <span>
-                      {selectedVerifyIds.length} of{' '}
-                      {verifiableItems.length} selected
-                    </span>
-                  </div>
+                  <WorkflowSelection
+                    selectLabel="Select all declared returns"
+                    onSelectAll={() => setVerifyReturnSelections((current) => ({
+                      ...current, [request.request_id]: [...new Set([...selectedVerifyIds, ...defaultVerifyIds])],
+                    }))}
+                    onClear={() => setVerifyReturnSelections((current) => ({ ...current, [request.request_id]: [] }))}
+                    selectDisabled={busy || defaultVerifyIds.every((id) => selectedVerifyIds.includes(id))}
+                    clearDisabled={busy || !selectedVerifyIds.length}
+                  >
+                    {selectedVerifyIds.length} of {verifiableItems.length} selected
+                  </WorkflowSelection>
 
-                  <div className="request-check-list">
-                    {verifiableItems.map((item) => (
-                      <label key={item.request_item_id}>
-                        <input
-                          type="checkbox"
-                          checked={selectedVerifyIds.includes(
-                            item.asset_id
-                          )}
-                          onChange={() =>
-                            toggleVerifyReturnAsset(
-                              request.request_id,
-                              item.asset_id,
-                              defaultVerifyIds
-                            )
-                          }
-                          disabled={busy}
-                        />
-
-                        <span>
-                          {getAssetDisplayName(item)}{item.item_status === 'MISSING' && ' · Previously marked missing'}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
+                  <WorkflowAssetGrid assets={verifiableItems} renderAsset={(item) => (
+                    <label key={item.request_item_id} className="workflow-asset-tile">
+                      <input type="checkbox" checked={selectedVerifyIds.includes(item.asset_id)}
+                        onChange={() => toggleVerifyReturnAsset(request.request_id, item.asset_id, defaultVerifyIds)}
+                        disabled={busy} />
+                      <span>
+                        <strong>{getAssetDisplayName(item)}</strong>
+                        <small>{item.asset_code}</small>
+                        {item.item_status === 'MISSING' && <small>Previously marked missing</small>}
+                      </span>
+                    </label>
+                  )} />
 
                   <div className="request-action-buttons">
                     <button

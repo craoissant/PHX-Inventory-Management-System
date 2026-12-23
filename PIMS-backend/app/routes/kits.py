@@ -19,13 +19,13 @@ router = APIRouter(
 
 
 @router.get("/{kit_id}", response_model=KitDetailResponse)
-def get_kit(
+async def get_kit(
     kit_id: UUID,
     current_user=Depends(get_current_user),
 ):
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 """
                 SELECT
                     k.kit_id, k.kit_code, k.kit_name,
@@ -40,12 +40,12 @@ def get_kit(
                 """,
                 (kit_id,),
             )
-            kit = cursor.fetchone()
+            kit = await cursor.fetchone()
 
             if not kit:
                 raise HTTPException(status_code=404, detail="Kit not found")
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     a.asset_id, a.asset_code, a.name, a.make, a.model,
@@ -62,7 +62,7 @@ def get_kit(
                 """,
                 (kit_id,),
             )
-            asset_rows = cursor.fetchall()
+            asset_rows = await cursor.fetchall()
 
     assets = [
         KitDetailAssetResponse(
@@ -86,11 +86,11 @@ def get_kit(
     )
 
 @router.get("", response_model=list[KitResponse])
-def get_kits(current_user=Depends(get_current_user)):
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+async def get_kits(current_user=Depends(get_current_user)):
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
-            cursor.execute(
+            await cursor.execute(
     """
     SELECT
         k.kit_id,
@@ -134,12 +134,12 @@ def get_kits(current_user=Depends(get_current_user)):
     """
 )
 
-            kit_rows = cursor.fetchall()
+            kit_rows = await cursor.fetchall()
 
             if not kit_rows:
                 return []
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT kit_id, asset_id, asset_code, name, asset_type, status
                 FROM assets
@@ -149,7 +149,7 @@ def get_kits(current_user=Depends(get_current_user)):
                 ([kit[0] for kit in kit_rows],),
             )
             assets_by_kit = {}
-            for kit_id, asset_id, code, name, asset_type, status in cursor.fetchall():
+            for kit_id, asset_id, code, name, asset_type, status in await cursor.fetchall():
                 assets_by_kit.setdefault(kit_id, []).append(
                     KitAssetResponse(asset_id=asset_id, asset_code=code, name=name,
                                      asset_type=asset_type, status=status)

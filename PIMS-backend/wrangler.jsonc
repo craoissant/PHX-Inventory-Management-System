@@ -1,0 +1,17 @@
+{
+  "name": "phx-inventory-api",
+  "main": "worker.py",
+  "compatibility_date": "2026-12-22",
+  "compatibility_flags": ["python_workers"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "SUPABASE_URL": "https://ceitwmhurizoxjqeuqlj.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_2WMY-_i27t7jVT_4Pa1gSg_8b-oawJ3",
+    "VALIDATION_ONLY": "false"
+  },
+  "hyperdrive": [{
+    "binding": "HYPERDRIVE",
+    "id": "c1dc14053d6547ac9761b50bbd2cc775"
+  }]
+}

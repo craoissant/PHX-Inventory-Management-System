@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.auth import get_current_user
 from app.database import get_connection
-from app.services.asset_handover import perform_asset_handover
+from app.services.asset_handover import perform_asset_handovers
 from app.schemas.request import (
     AssetCheckoutDeclare,
     AssetPickupFinish,
@@ -32,57 +32,40 @@ router = APIRouter(
 # SHARED HELPERS
 # ============================================================
 
-def _recalculate_request_status(cursor, request_id):
-    """
-    Recalculate a request's parent status from its item approval
-    statuses. Call this within the active database transaction.
-    """
-
-    cursor.execute(
+async def _recalculate_request_statuses(cursor, request_ids):
+    await cursor.execute(
         """
-        SELECT
-            COUNT(*) FILTER (
-                WHERE approval_status = 'PENDING'
-            ),
-            COUNT(*) FILTER (
-                WHERE approval_status = 'APPROVED'
-            )
-        FROM request_items
-        WHERE request_id = %s
-        """,
-        (request_id,),
-    )
-
-    pending_count, approved_count = cursor.fetchone()
-
-    if pending_count > 0:
-        new_status = "PENDING"
-    elif approved_count > 0:
-        new_status = "APPROVED"
-    else:
-        new_status = "REJECTED"
-
-    cursor.execute(
-        """
-        UPDATE requests
-        SET
-            status = %s,
+        WITH statuses AS (
+            SELECT selected.request_id,
+                   CASE
+                       WHEN count(*) FILTER (WHERE ri.approval_status = 'PENDING') > 0 THEN 'PENDING'
+                       WHEN count(*) FILTER (WHERE ri.approval_status = 'APPROVED') > 0 THEN 'APPROVED'
+                       ELSE 'REJECTED'
+                   END AS status
+            FROM unnest(%s::uuid[]) AS selected(request_id)
+            LEFT JOIN request_items ri ON ri.request_id = selected.request_id
+            GROUP BY selected.request_id
+        )
+        UPDATE requests r
+        SET status = (jsonb_populate_record(NULL::requests, jsonb_build_object('status', s.status))).status,
             updated_at = now()
-        WHERE request_id = %s
+        FROM statuses s WHERE r.request_id = s.request_id
+        RETURNING r.request_id, r.status
         """,
-        (new_status, request_id),
+        (request_ids,),
     )
+    return {str(row[0]): row[1] for row in await cursor.fetchall()}
 
-    return new_status
 
-
-def _apply_item_decision(
+async def _apply_item_decision(
     cursor,
     request_id,
     items,
     decision,
     decision_maker_id,
     notes,
+    *,
+    recalculate=True,
 ):
     """
     Apply a decision to selected request items.
@@ -111,7 +94,7 @@ def _apply_item_decision(
         ["%s"] * len(selected_item_ids)
     )
 
-    cursor.execute(
+    await cursor.execute(
         f"""
         UPDATE request_items
         SET
@@ -147,7 +130,7 @@ def _apply_item_decision(
             ["%s"] * len(selected_asset_ids)
         )
 
-        cursor.execute(
+        await cursor.execute(
             f"""
             SELECT
                 ri.request_item_id,
@@ -168,7 +151,7 @@ def _apply_item_decision(
             ),
         )
 
-        conflicting_items = cursor.fetchall()
+        conflicting_items = await cursor.fetchall()
 
         if conflicting_items:
 
@@ -184,7 +167,7 @@ def _apply_item_decision(
                 ["%s"] * len(conflicting_item_ids)
             )
 
-            cursor.execute(
+            await cursor.execute(
                 f"""
                 UPDATE request_items
                 SET
@@ -207,18 +190,10 @@ def _apply_item_decision(
 
             conflicting_items_rejected = cursor.rowcount
 
-            # Recalculate every affected request.
-            for conflicting_request_id in conflicting_request_ids:
-                _recalculate_request_status(
-                    cursor,
-                    conflicting_request_id,
-                )
-
-    # Recalculate the request that was just decided.
-    new_request_status = _recalculate_request_status(
-        cursor,
-        request_id,
-    )
+    new_request_status = None
+    if recalculate:
+        statuses = await _recalculate_request_statuses(cursor, [request_id, *conflicting_request_ids])
+        new_request_status = statuses[str(request_id)]
 
     return {
         "items_decided": items_decided,
@@ -358,7 +333,7 @@ def _request_visibility(person):
     raise HTTPException(403, "Invalid system role")
 
 
-def _read_requests(person, condition, *, limit=None, before_created_at=None, before_id=None):
+async def _read_requests(person, condition, *, limit=None, before_created_at=None, before_id=None):
     params = {
         "person": person["person_id"],
         "elevated": person["system_role"] in {"ADMIN", "DEVELOPER"},
@@ -373,21 +348,21 @@ def _read_requests(person, condition, *, limit=None, before_created_at=None, bef
         paging = ", r.request_id DESC LIMIT %(limit)s"
         params["limit"] = limit
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
             # Conditions and ordering are module-owned SQL. All values are bound.
-            cursor.execute(
+            await cursor.execute(
                 REQUEST_SELECT + f" WHERE {condition} ORDER BY r.created_at DESC" + paging,
                 params,
             )
-            request_rows = cursor.fetchall()
+            request_rows = await cursor.fetchall()
             if not request_rows:
                 return []
-            cursor.execute(
+            await cursor.execute(
                 REQUEST_ITEM_SELECT + " WHERE ri.request_id = ANY(%s) ORDER BY ri.request_id, a.asset_code",
                 ([row[0] for row in request_rows],),
             )
-            item_rows = cursor.fetchall()
+            item_rows = await cursor.fetchall()
 
 
     items_by_request = {}
@@ -449,16 +424,16 @@ def _read_requests(person, condition, *, limit=None, before_created_at=None, bef
 # ============================================================
 
 @router.get("", response_model=list[RequestDetailResponse])
-def get_requests(current_user=Depends(get_current_user)):
-    return _read_requests(current_user, _request_visibility(current_user))
+async def get_requests(current_user=Depends(get_current_user)):
+    return await _read_requests(current_user, _request_visibility(current_user))
 
 
 @router.get("/equipment")
-def request_equipment(current_user=Depends(get_current_user)):
+async def request_equipment(current_user=Depends(get_current_user)):
     _request_visibility(current_user)
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 """
                 WITH kit_choices AS (
                     SELECT k.kit_id, k.kit_code, k.kit_name
@@ -486,45 +461,45 @@ def request_equipment(current_user=Depends(get_current_user)):
                 """,
                 (current_user["person_id"],),
             )
-            return cursor.fetchone()[0]
+            return (await cursor.fetchone())[0]
 
 
 @router.get("/action-summary")
-def action_summary(current_user=Depends(get_current_user)):
+async def action_summary(current_user=Depends(get_current_user)):
     _request_visibility(current_user)
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 "SELECT EXISTS (SELECT 1 FROM requests r JOIN people p ON p.person_id = r.requested_by "
                 + f"WHERE {OWN_REQUEST} AND {CHECKOUT_ACTION})",
                 {"person": current_user["person_id"]},
             )
-            return {"has_checkout_actions": cursor.fetchone()[0]}
+            return {"has_checkout_actions": (await cursor.fetchone())[0]}
 
 
 @router.get("/my-actions", response_model=list[RequestDetailResponse])
-def my_actions(current_user=Depends(get_current_user)):
+async def my_actions(current_user=Depends(get_current_user)):
     _request_visibility(current_user)
-    return _read_requests(current_user, f"{OWN_REQUEST} AND {CHECKOUT_ACTION}")
+    return await _read_requests(current_user, f"{OWN_REQUEST} AND {CHECKOUT_ACTION}")
 
 
 @router.get("/review-queue", response_model=list[RequestDetailResponse])
-def review_queue(current_user=Depends(get_current_user)):
+async def review_queue(current_user=Depends(get_current_user)):
     if current_user["system_role"] == "USER":
         raise HTTPException(403, "Review access required")
     visibility = _request_visibility(current_user)
-    return _read_requests(current_user, f"({visibility}) AND ({REVIEW_ACTION})")
+    return await _read_requests(current_user, f"({visibility}) AND ({REVIEW_ACTION})")
 
 
 @router.get("/pickup-outcomes")
-def pickup_outcomes(current_user=Depends(get_current_user)):
+async def pickup_outcomes(current_user=Depends(get_current_user)):
     role = current_user["system_role"]
     if role not in {"MANAGER", "ADMIN", "DEVELOPER"}:
         raise HTTPException(403, "Review access required")
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 """
                 SELECT r.request_id, p.first_name, p.last_name,
                        a.asset_code, a.name, ri.pickup_declined_at
@@ -554,19 +529,19 @@ def pickup_outcomes(current_user=Depends(get_current_user)):
                     "asset_name": asset_name,
                     "recorded_at": recorded_at,
                 }
-                for request_id, first_name, last_name, asset_code, asset_name, recorded_at in cursor
+                for request_id, first_name, last_name, asset_code, asset_name, recorded_at in await cursor.fetchall()
             ]
 
 
 @router.get("/history")
-def request_history(
+async def request_history(
     limit: int = Query(15, ge=1, le=100),
     before_created_at: datetime | None = None,
     before_id: UUID | None = None,
     current_user=Depends(get_current_user),
 ):
     _request_visibility(current_user)
-    items = _read_requests(
+    items = await _read_requests(
         current_user, f"{OWN_REQUEST} AND {HISTORY_VISIBLE}", limit=limit + 1,
         before_created_at=before_created_at, before_id=before_id,
     )
@@ -579,13 +554,13 @@ def request_history(
 
 
 @router.get("/dashboard-summary")
-def dashboard_summary(current_user=Depends(get_current_user)):
+async def dashboard_summary(current_user=Depends(get_current_user)):
     if current_user["system_role"] == "USER":
         raise HTTPException(403, "Review access required")
     visibility = _request_visibility(current_user)
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 f"""
                 WITH visible AS (
                     SELECT r.request_id, r.status, r.purpose, r.created_at,
@@ -615,7 +590,7 @@ def dashboard_summary(current_user=Depends(get_current_user)):
                 {"person": current_user["person_id"],
                  "elevated": current_user["system_role"] in {"ADMIN", "DEVELOPER"}},
             )
-            total, review_count, pending_count, approved_count, pending, approved = cursor.fetchone()
+            total, review_count, pending_count, approved_count, pending, approved = await cursor.fetchone()
     return {
         "total": total, "review_count": review_count,
         "pending": {"count": pending_count, "items": pending},
@@ -624,17 +599,17 @@ def dashboard_summary(current_user=Depends(get_current_user)):
 
 
 @router.get("/{request_id}")
-def get_request(
+async def get_request(
     request_id: str,
     current_user=Depends(get_current_user),
 ):
     person_id = current_user["person_id"]
     system_role = current_user["system_role"]
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     r.request_id,
@@ -660,7 +635,7 @@ def get_request(
                 (request_id,),
             )
 
-            request_row = cursor.fetchone()
+            request_row = await cursor.fetchone()
 
             if not request_row:
                 raise HTTPException(
@@ -687,7 +662,7 @@ def get_request(
             elif system_role == "MANAGER":
 
                 if requested_by != person_id_str:
-                    cursor.execute(
+                    await cursor.execute(
                         """
                         SELECT 1
                         FROM request_items ri
@@ -713,7 +688,7 @@ def get_request(
                         ),
                     )
 
-                    if not cursor.fetchone():
+                    if not await cursor.fetchone():
                         raise HTTPException(
                             status_code=403,
                             detail="You do not have access to this request",
@@ -729,7 +704,7 @@ def get_request(
             # REQUEST ITEMS
             # ------------------------------------------------
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     ri.request_item_id,
@@ -767,7 +742,7 @@ def get_request(
                 (request_id,),
             )
 
-            item_rows = cursor.fetchall()
+            item_rows = await cursor.fetchall()
 
     items = [
         RequestDetailItemResponse(
@@ -834,13 +809,13 @@ def _request_creation_response(row, items):
     )
 
 
-def _find_submission(cursor, requester_id, request, asset_ids):
+async def _find_submission(cursor, requester_id, request, asset_ids):
     # Serialize retries of the same submission, including while the first write is in flight.
-    cursor.execute(
+    await cursor.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (f"request-submission:{requester_id}:{request.submission_id}",),
     )
-    cursor.execute(
+    await cursor.execute(
         """
         SELECT request_id, requested_by, status, purpose, needed_from, needed_until,
                request_type, requested_kit_id
@@ -849,15 +824,15 @@ def _find_submission(cursor, requester_id, request, asset_ids):
         """,
         (requester_id, request.submission_id),
     )
-    existing = cursor.fetchone()
+    existing = await cursor.fetchone()
     if existing is None:
         return None
 
-    cursor.execute(
+    await cursor.execute(
         "SELECT request_item_id, asset_id, item_status FROM request_items WHERE request_id = %s",
         (existing[0],),
     )
-    items = cursor.fetchall()
+    items = await cursor.fetchall()
     if (
         (existing[3], existing[4], existing[5], existing[7])
         != (request.purpose, request.needed_from, request.needed_until, request.requested_kit_id)
@@ -872,7 +847,7 @@ def _find_submission(cursor, requester_id, request, asset_ids):
     response_model=RequestResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_request(
+async def create_request(
     request: AssetRequestCreate,
     current_user=Depends(get_current_user),
 ):
@@ -881,22 +856,22 @@ def create_request(
     if not asset_ids:
         raise HTTPException(400, "Request must contain at least one asset.")
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
             if request.submission_id is not None:
-                existing = _find_submission(cursor, requester_id, request, asset_ids)
+                existing = await _find_submission(cursor, requester_id, request, asset_ids)
                 if existing is not None:
                     return existing
 
             if request.requested_kit_id:
-                cursor.execute(
+                await cursor.execute(
                     "SELECT kit_id FROM kits WHERE kit_id = %s AND active = TRUE",
                     (request.requested_kit_id,),
                 )
-                if not cursor.fetchone():
+                if not await cursor.fetchone():
                     raise HTTPException(400, "Requested kit does not exist or is inactive")
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT asset_code, status, current_possession_id
                 FROM assets
@@ -906,7 +881,7 @@ def create_request(
                 """,
                 (list(asset_ids),),
             )
-            assets = cursor.fetchall()
+            assets = await cursor.fetchall()
             if len(assets) != len(asset_ids):
                 raise HTTPException(400, "One or more requested assets do not exist")
             for asset_code, asset_status, possession_id in assets:
@@ -915,7 +890,7 @@ def create_request(
                 if asset_status != "AVAILABLE":
                     raise HTTPException(409, f"Asset {asset_code} is no longer available. Refresh and update your selection.")
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 INSERT INTO requests (
                     requested_by, status, purpose, needed_from, needed_until, request_type,
@@ -931,8 +906,8 @@ def create_request(
                     request.requested_kit_id, request.submission_id,
                 ),
             )
-            created_request = cursor.fetchone()
-            cursor.execute(
+            created_request = await cursor.fetchone()
+            await cursor.execute(
                 """
                 INSERT INTO request_items (request_id, asset_id, item_status, approval_status)
                 SELECT %s, asset_id, 'REQUESTED', 'PENDING'
@@ -941,8 +916,8 @@ def create_request(
                 """,
                 (created_request[0], list(asset_ids)),
             )
-            response = _request_creation_response(created_request, cursor.fetchall())
-        connection.commit()
+            response = _request_creation_response(created_request, await cursor.fetchall())
+        await connection.commit()
     return response
 
 
@@ -951,17 +926,17 @@ def create_request(
 # ============================================================
 
 @router.post("/{request_id}/cancel")
-def cancel_request(
+async def cancel_request(
     request_id: str,
     request: AssetRequestCancel,
     current_user=Depends(get_current_user),
 ):
     requester_id = current_user["person_id"]
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     status,
@@ -973,7 +948,7 @@ def cancel_request(
                 (request_id,),
             )
 
-            existing_request = cursor.fetchone()
+            existing_request = await cursor.fetchone()
 
             if not existing_request:
                 raise HTTPException(
@@ -1002,7 +977,7 @@ def cancel_request(
                     ),
                 )
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 UPDATE requests
                 SET
@@ -1020,7 +995,7 @@ def cancel_request(
                 ),
             )
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "request_id": request_id,
@@ -1033,7 +1008,7 @@ def cancel_request(
 # ============================================================
 
 @router.post("/{request_id}/items/{request_item_id}/decide")
-def decide_request_item(
+async def decide_request_item(
     request_id: str,
     request_item_id: str,
     request: AssetItemDecision,
@@ -1062,10 +1037,10 @@ def decide_request_item(
             detail="Decision must be APPROVED or REJECTED",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     requested_by,
@@ -1077,7 +1052,7 @@ def decide_request_item(
                 (request_id,),
             )
 
-            existing_request = cursor.fetchone()
+            existing_request = await cursor.fetchone()
 
             if not existing_request:
                 raise HTTPException(
@@ -1103,7 +1078,7 @@ def decide_request_item(
                     detail="Only PENDING requests can be decided",
                 )
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     ri.request_item_id,
@@ -1124,7 +1099,7 @@ def decide_request_item(
                 ),
             )
 
-            item = cursor.fetchone()
+            item = await cursor.fetchone()
 
             if not item:
                 raise HTTPException(
@@ -1168,7 +1143,7 @@ def decide_request_item(
                     detail="Asset is no longer available",
                 )
 
-            result = _apply_item_decision(
+            result = await _apply_item_decision(
                 cursor=cursor,
                 request_id=request_id,
                 items=[(item[0], item[1])],
@@ -1177,7 +1152,7 @@ def decide_request_item(
                 notes=request.notes,
             )
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "request_id": request_id,
@@ -1197,24 +1172,24 @@ def decide_request_item(
 # ============================================================
 
 @router.post("/{request_id}/checkout")
-def declare_checkout(
+async def declare_checkout(
     request_id: str,
     request: AssetCheckoutDeclare,
     current_user=Depends(get_current_user),
 ):
-    return _record_pickup(request_id, request, current_user)
+    return await _record_pickup(request_id, request, current_user)
 
 
 @router.post("/{request_id}/checkout/finish")
-def finish_pickup(
+async def finish_pickup(
     request_id: str,
     request: AssetPickupFinish,
     current_user=Depends(get_current_user),
 ):
-    return _record_pickup(request_id, request, current_user, pickup_scope=request.pickup_scope)
+    return await _record_pickup(request_id, request, current_user, pickup_scope=request.pickup_scope)
 
 
-def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
+async def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
     requester_id = current_user["person_id"]
 
     if not request.asset_ids and pickup_scope is None:
@@ -1229,10 +1204,10 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
             detail="The same asset cannot be declared more than once",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     requested_by,
@@ -1244,7 +1219,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                 (request_id,),
             )
 
-            existing_request = cursor.fetchone()
+            existing_request = await cursor.fetchone()
 
             if not existing_request:
                 raise HTTPException(
@@ -1269,7 +1244,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
 
             not_taken_ids = []
             if pickup_scope is not None:
-                cursor.execute(
+                await cursor.execute(
                     """
                     SELECT asset_id FROM request_items
                     WHERE request_id = %s
@@ -1278,7 +1253,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                     """,
                     (request_id,),
                 )
-                current_scope = {row[0] for row in cursor}
+                current_scope = {row[0] for row in await cursor.fetchall()}
                 if len(pickup_scope) != len(current_scope) or set(pickup_scope) != current_scope:
                     raise HTTPException(409, "Pickup items changed. Refresh and try again.")
                 if not set(request.asset_ids).issubset(current_scope):
@@ -1286,27 +1261,28 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                 selected = set(request.asset_ids)
                 not_taken_ids = [asset_id for asset_id in pickup_scope if asset_id not in selected]
 
+            await cursor.execute(
+                """
+                SELECT
+                    ri.asset_id,
+                    ri.approval_status,
+                    ri.item_status,
+                    a.status,
+                    a.current_possession_id,
+                    a.responsible_person_id
+                FROM request_items ri
+                JOIN assets a
+                    ON a.asset_id = ri.asset_id
+                WHERE ri.request_id = %s
+                  AND ri.asset_id = ANY(%s::uuid[])
+                ORDER BY ri.asset_id
+                FOR UPDATE OF ri, a
+                """,
+                (request_id, request.asset_ids),
+            )
+            items_by_asset = {row[0]: row[1:] for row in await cursor.fetchall()}
             for asset_id in request.asset_ids:
-                cursor.execute(
-                    """
-                    SELECT
-                        ri.approval_status,
-                        ri.item_status,
-                        a.status
-                    FROM request_items ri
-                    JOIN assets a
-                        ON a.asset_id = ri.asset_id
-                    WHERE ri.request_id = %s
-                      AND ri.asset_id = %s
-                    FOR UPDATE OF ri, a
-                    """,
-                    (
-                        request_id,
-                        asset_id,
-                    ),
-                )
-
-                item = cursor.fetchone()
+                item = items_by_asset.get(asset_id)
 
                 if not item:
                     raise HTTPException(
@@ -1342,38 +1318,34 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                         detail=f"Asset {asset_id} is no longer available",
                     )
 
-            for asset_id in request.asset_ids:
-                perform_asset_handover(
-                    cursor,
+            await perform_asset_handovers(cursor, [
+                dict(
                     asset_id=asset_id,
                     to_possession_id=requested_by,
                     to_status="CHECKED_OUT",
                     performed_by=requested_by,
                     performed_role="USER",
                     reason="Request checkout",
-                    notes=None,
                     allow_user_checkout=True,
                 )
-
-                cursor.execute(
+                for asset_id in request.asset_ids
+            ], locked_assets={
+                str(asset_id): (row[3], row[2], row[4])
+                for asset_id, row in items_by_asset.items()
+            })
+            if request.asset_ids:
+                await cursor.execute(
                     """
                     UPDATE request_items
-                    SET
-                        item_status = 'TAKEN',
-                        taken_at = now()
-                    WHERE request_id = %s
-                      AND asset_id = %s
-                      AND item_status = 'REQUESTED'
-                      AND approval_status = 'APPROVED'
+                    SET item_status = 'TAKEN', taken_at = now()
+                    WHERE request_id = %s AND asset_id = ANY(%s::uuid[])
+                      AND item_status = 'REQUESTED' AND approval_status = 'APPROVED'
                     """,
-                    (
-                        request_id,
-                        asset_id,
-                    ),
+                    (request_id, request.asset_ids),
                 )
 
             if not_taken_ids:
-                cursor.execute(
+                await cursor.execute(
                     """
                     UPDATE request_items
                     SET item_status = 'NOT_TAKEN', pickup_declined_at = now()
@@ -1382,7 +1354,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                     (request_id, not_taken_ids),
                 )
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT COUNT(*) FILTER (
                     WHERE item_status = 'TAKEN'
@@ -1393,7 +1365,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                 (request_id,),
             )
 
-            taken_count = cursor.fetchone()[0]
+            taken_count = (await cursor.fetchone())[0]
 
             new_status = current_status
             if current_status != "RETURN_PENDING":
@@ -1402,7 +1374,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                 elif pickup_scope is not None:
                     new_status = "COMPLETED"
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 UPDATE requests
                 SET
@@ -1416,7 +1388,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
                 ),
             )
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "request_id": request_id,
@@ -1431,7 +1403,7 @@ def _record_pickup(request_id, request, current_user, *, pickup_scope=None):
 # ============================================================
 
 @router.post("/{request_id}/return")
-def declare_return(
+async def declare_return(
     request_id: str,
     request: AssetCheckoutDeclare,
     current_user=Depends(get_current_user),
@@ -1450,10 +1422,10 @@ def declare_return(
             detail="The same asset cannot be declared more than once",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     requested_by,
@@ -1465,7 +1437,7 @@ def declare_return(
                 (request_id,),
             )
 
-            existing_request = cursor.fetchone()
+            existing_request = await cursor.fetchone()
 
             if not existing_request:
                 raise HTTPException(
@@ -1489,28 +1461,27 @@ def declare_return(
                 )
 
             # Validate all assets before changing any of them.
+            await cursor.execute(
+                """
+                SELECT
+                    ri.asset_id,
+                    ri.item_status,
+                    ri.approval_status,
+                    a.current_possession_id,
+                    a.status
+                FROM request_items ri
+                JOIN assets a
+                    ON a.asset_id = ri.asset_id
+                WHERE ri.request_id = %s
+                  AND ri.asset_id = ANY(%s::uuid[])
+                ORDER BY ri.asset_id
+                FOR UPDATE OF ri, a
+                """,
+                (request_id, request.asset_ids),
+            )
+            items_by_asset = {row[0]: row[1:] for row in await cursor.fetchall()}
             for asset_id in request.asset_ids:
-                cursor.execute(
-                    """
-                    SELECT
-                        ri.item_status,
-                        ri.approval_status,
-                        a.current_possession_id,
-                        a.status
-                    FROM request_items ri
-                    JOIN assets a
-                        ON a.asset_id = ri.asset_id
-                    WHERE ri.request_id = %s
-                      AND ri.asset_id = %s
-                    FOR UPDATE OF ri, a
-                    """,
-                    (
-                        request_id,
-                        asset_id,
-                    ),
-                )
-
-                item = cursor.fetchone()
+                item = items_by_asset.get(asset_id)
 
                 if not item:
                     raise HTTPException(
@@ -1560,7 +1531,7 @@ def declare_return(
                 ["%s"] * len(request.asset_ids)
             )
 
-            cursor.execute(
+            await cursor.execute(
                 f"""
                 UPDATE request_items
                 SET
@@ -1576,7 +1547,7 @@ def declare_return(
                 ),
             )
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 UPDATE requests
                 SET
@@ -1587,7 +1558,7 @@ def declare_return(
                 (request_id,),
             )
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "request_id": request_id,
@@ -1602,7 +1573,7 @@ def declare_return(
 
 @router.post("/{request_id}/return/finish")
 @router.post("/{request_id}/return/verify")
-def verify_return(
+async def verify_return(
     request_id: str,
     request: AssetReturnVerify,
     current_user=Depends(get_current_user),
@@ -1636,14 +1607,14 @@ def verify_return(
             detail="The same asset cannot be verified more than once",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
             # ------------------------------------------------
             # LOCK REQUEST
             # ------------------------------------------------
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     requested_by,
@@ -1655,7 +1626,7 @@ def verify_return(
                 (request_id,),
             )
 
-            existing_request = cursor.fetchone()
+            existing_request = await cursor.fetchone()
 
             if not existing_request:
                 raise HTTPException(
@@ -1683,7 +1654,7 @@ def verify_return(
             # ------------------------------------------------
 
             selected_ids = set(request.asset_ids)
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT ri.asset_id, ri.item_status, ri.approval_status,
                        a.responsible_person_id, COALESCE(k.is_general, FALSE),
@@ -1700,7 +1671,7 @@ def verify_return(
                 """,
                 (request_id, verifier_role != "MANAGER", verifier_id),
             )
-            eligible = cursor.fetchall()
+            eligible = await cursor.fetchall()
             eligible_ids = {item[0] for item in eligible}
             if not selected_ids <= eligible_ids:
                 raise HTTPException(409, "Return items changed or are outside your review scope. Refresh and retry.")
@@ -1721,31 +1692,33 @@ def verify_return(
                 if item[5] != expected_status or str(item[6]) != requested_by:
                     raise HTTPException(409, "Asset custody changed. Reconcile the asset record before verifying.")
 
-            for asset_id, *_ in missing_items:
-                cursor.execute(
-                    "UPDATE assets SET status = 'MISSING', updated_at = now() WHERE asset_id = %s",
-                    (asset_id,),
+            if missing_items:
+                missing_ids = [item[0] for item in missing_items]
+                await cursor.execute(
+                    "UPDATE assets SET status = 'MISSING', updated_at = now() WHERE asset_id = ANY(%s::uuid[])",
+                    (missing_ids,),
                 )
-                cursor.execute(
+                await cursor.execute(
                     """
                     INSERT INTO asset_movements
                         (asset_id, movement_type, from_possession_id, to_possession_id,
                          from_status, to_status, reason, performed_by, notes)
                     SELECT asset_id, 'STATUS_CHANGE', current_possession_id, current_possession_id,
                            'CHECKED_OUT', 'MISSING', %s, %s, %s
-                    FROM assets WHERE asset_id = %s
+                    FROM assets WHERE asset_id = ANY(%s::uuid[])
                     """,
-                    ("Not received during request return verification", verifier_id, request.notes, asset_id),
+                    ("Not received during request return verification", verifier_id, request.notes, missing_ids),
                 )
-                cursor.execute(
-                    "UPDATE request_items SET item_status = 'MISSING' WHERE request_id = %s AND asset_id = %s",
-                    (request_id, asset_id),
+                await cursor.execute(
+                    "UPDATE request_items SET item_status = 'MISSING' WHERE request_id = %s AND asset_id = ANY(%s::uuid[])",
+                    (request_id, missing_ids),
                 )
 
             # ------------------------------------------------
             # PROCESS SELECTED RETURNS
             # ------------------------------------------------
 
+            handovers = []
             for item in items:
                 asset_id = item[0]
                 responsible_person_id = item[3]
@@ -1765,8 +1738,7 @@ def verify_return(
 
                     return_to_person_id = responsible_person_id
 
-                perform_asset_handover(
-                    cursor,
+                handovers.append(dict(
                     asset_id=asset_id,
                     to_possession_id=return_to_person_id,
                     to_status="AVAILABLE",
@@ -1776,31 +1748,27 @@ def verify_return(
                     allow_request_return=True,
                     is_general_kit_return=is_general_kit,
                     notes=request.notes,
-                )
+                ))
 
-                cursor.execute(
+            await perform_asset_handovers(cursor, handovers, locked_assets={
+                str(item[0]): (item[6], item[5], item[3]) for item in items
+            })
+            if items:
+                await cursor.execute(
                     """
                     UPDATE request_items
-                    SET
-                        item_status = 'VERIFIED',
-                        return_verified_by = %s,
-                        return_verified_at = now()
-                    WHERE request_id = %s
-                      AND asset_id = %s
+                    SET item_status = 'VERIFIED', return_verified_by = %s, return_verified_at = now()
+                    WHERE request_id = %s AND asset_id = ANY(%s::uuid[])
                       AND item_status IN ('RETURNED', 'MISSING')
                     """,
-                    (
-                        verifier_id,
-                        request_id,
-                        asset_id,
-                    ),
+                    (verifier_id, request_id, [item[0] for item in items]),
                 )
 
             # ------------------------------------------------
             # DETERMINE REQUEST STATUS
             # ------------------------------------------------
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     COUNT(*) FILTER (
@@ -1823,7 +1791,7 @@ def verify_return(
                 approved_remaining,
                 taken_remaining,
                 returned_remaining,
-            ) = cursor.fetchone()
+            ) = await cursor.fetchone()
 
             if returned_remaining:
                 new_status = "RETURN_PENDING"
@@ -1834,7 +1802,7 @@ def verify_return(
             else:
                 new_status = "COMPLETED"
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 UPDATE requests
                 SET
@@ -1848,7 +1816,7 @@ def verify_return(
                 ),
             )
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "request_id": request_id,
@@ -1864,7 +1832,7 @@ def verify_return(
 
 @router.post("/{request_id}/items/finish")
 @router.post("/{request_id}/items/decide-all")
-def decide_all_request_items(
+async def decide_all_request_items(
     request_id: str,
     request: AssetBulkDecision,
     current_user=Depends(get_current_user),
@@ -1904,14 +1872,14 @@ def decide_all_request_items(
             detail="The same request item cannot be selected more than once",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
             # ------------------------------------------------
             # LOCK REQUEST
             # ------------------------------------------------
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     requested_by,
@@ -1923,7 +1891,7 @@ def decide_all_request_items(
                 (request_id,),
             )
 
-            existing_request = cursor.fetchone()
+            existing_request = await cursor.fetchone()
 
             if not existing_request:
                 raise HTTPException(
@@ -1955,7 +1923,7 @@ def decide_all_request_items(
 
             selected_ids = set(request.request_item_id)
             if request.finish_scope is not None:
-                cursor.execute(
+                await cursor.execute(
                     """
                     SELECT ri.request_item_id, ri.asset_id, ri.approval_status, a.status
                     FROM request_items ri
@@ -1967,7 +1935,7 @@ def decide_all_request_items(
                     """,
                     (request_id, decision_maker_role != "MANAGER", decision_maker_id),
                 )
-                eligible = cursor.fetchall()
+                eligible = await cursor.fetchall()
                 eligible_ids = {str(row[0]) for row in eligible}
                 if (
                     not eligible_ids
@@ -1979,7 +1947,7 @@ def decide_all_request_items(
                 rows = [row for row in eligible if str(row[0]) in selected_ids]
                 rejected_items = [(row[0], row[1]) for row in eligible if str(row[0]) not in selected_ids]
             else:
-                cursor.execute(
+                await cursor.execute(
                     """
                     SELECT ri.request_item_id, ri.asset_id, ri.approval_status, a.status
                     FROM request_items ri
@@ -1991,7 +1959,7 @@ def decide_all_request_items(
                     """,
                     (request_id, request.request_item_id, decision_maker_role != "MANAGER", decision_maker_id),
                 )
-                rows = cursor.fetchall()
+                rows = await cursor.fetchall()
                 if len(rows) != len(selected_ids):
                     raise HTTPException(403, "One or more items are outside your review scope.")
                 rejected_items = []
@@ -2032,16 +2000,17 @@ def decide_all_request_items(
 
             result = None
             if rejected_items:
-                result = _apply_item_decision(
+                result = await _apply_item_decision(
                     cursor, request_id, rejected_items, "REJECTED", decision_maker_id, request.notes,
+                    recalculate=not rows,
                 )
             if rows:
-                result = _apply_item_decision(
+                result = await _apply_item_decision(
                     cursor, request_id, [(row[0], row[1]) for row in rows],
                     request.decision, decision_maker_id, request.notes,
                 )
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "request_id": request_id,

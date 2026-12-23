@@ -36,19 +36,19 @@ app.include_router(people_router)
 
 
 @app.get("/")
-def root():
+async def root():
     return {
         "message": "PIMS backend is running"
     }
 
 
 @app.get("/health")
-def health_check():
+async def health_check():
     return {
         "status": "ok"
     }
 
 
 @app.get("/api/auth/me")
-def get_me(current_user=Depends(get_current_user)):
+async def get_me(current_user=Depends(get_current_user)):
     return current_user

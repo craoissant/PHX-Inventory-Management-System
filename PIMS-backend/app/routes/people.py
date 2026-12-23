@@ -12,10 +12,10 @@ router = APIRouter(
 
 
 @router.get("", response_model=list[PersonResponse])
-def get_people(current_user=Depends(get_current_user)):
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+async def get_people(current_user=Depends(get_current_user)):
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 """
                 SELECT
                     p.person_id,
@@ -37,7 +37,7 @@ def get_people(current_user=Depends(get_current_user)):
                 """
             )
 
-            rows = cursor.fetchall()
+            rows = await cursor.fetchall()
 
     return [
         PersonResponse(

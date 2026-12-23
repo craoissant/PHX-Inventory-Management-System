@@ -1,3 +1,4 @@
+import WorkflowAssetGrid, { WorkflowSelection } from '../components/WorkflowAssetGrid'
 import PageLoading from '../components/PageLoading'
 import { useAuth } from '../contexts/AuthContext'
 import { canReviewRequests } from '../lib/requestReview'
@@ -39,14 +40,6 @@ function DirectCheckout() {
   const [selectedAssets, setSelectedAssets] = useState([])
   const [notes, setNotes] = useState('')
   const [mode, setMode] = useState('CHECKOUT')
-
-  async function loadData() {
-    setError('')
-    await Promise.all([
-      assetsQuery.refetch({ cancelRefetch: false }),
-      kitsQuery.refetch({ cancelRefetch: false }),
-    ])
-  }
 
   const isManager = currentPerson?.system_role === 'MANAGER'
 
@@ -143,19 +136,10 @@ function DirectCheckout() {
     setError('')
   }
 
-  function toggleAllVisible() {
-    const visibleIds = filteredAssets.map((asset) => asset.asset_id)
-
-    const allSelected =
-      visibleIds.length > 0 &&
-      visibleIds.every((id) => selectedAssets.includes(id))
-
-    setSelectedAssets((previous) =>
-      allSelected
-        ? previous.filter((id) => !visibleIds.includes(id))
-        : [...new Set([...previous, ...visibleIds])],
-    )
-
+  function selectAllVisible() {
+    setSelectedAssets((previous) => [
+      ...new Set([...previous, ...filteredAssets.map((asset) => asset.asset_id)]),
+    ])
     setSuccess('')
     setError('')
   }
@@ -203,7 +187,6 @@ function DirectCheckout() {
 
       setSelectedAssets([])
       setNotes('')
-      await loadData()
     } catch (err) {
       setError(err.message || 'Checkout failed. Please try again.')
     } finally {
@@ -246,7 +229,6 @@ function DirectCheckout() {
 
       setSelectedAssets([])
       setNotes('')
-      await loadData()
     } catch (err) {
       setError(err.message || 'Return failed. Please try again.')
     } finally {
@@ -379,124 +361,38 @@ function DirectCheckout() {
         </button>
       )}
 
-      <div className="checkout-table-meta">
-        <span>
-          Showing {filteredAssets.length} {statusDescription} asset(s)
-        </span>
+      <WorkflowSelection
+        onSelectAll={selectAllVisible}
+        onClear={() => setSelectedAssets([])}
+        selectLabel="Select all visible"
+        selectDisabled={submitting || selectedVisibleCount === filteredAssets.length}
+        clearDisabled={submitting || !selectedAssets.length}
+      >
+        {selectedVisibleCount} selected · {filteredAssets.length} {statusDescription} assets shown
+      </WorkflowSelection>
 
-        <button
-          type="button"
-          className="checkout-text-button"
-          onClick={() => setSelectedAssets([])}
-          disabled={selectedAssets.length === 0 || submitting}
-        >
-          Clear selection
-        </button>
-      </div>
-
-      <div className="checkout-table-container">
-        <table className="checkout-table">
-          <thead>
-            <tr>
-              <th>
-                <input
-                  type="checkbox"
-                  aria-label="Select all visible assets"
-                  checked={
-                    filteredAssets.length > 0 &&
-                    selectedVisibleCount === filteredAssets.length
-                  }
-                  onChange={toggleAllVisible}
-                  disabled={filteredAssets.length === 0 || submitting}
-                />
-              </th>
-
-              <th>Asset</th>
-              <th className="checkout-desktop-detail">Make / Model</th>
-              <th className="checkout-desktop-detail">Kit</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {filteredAssets.map((asset) => {
-              const selected = selectedAssets.includes(asset.asset_id)
-
-              return (
-                <tr
-                  key={asset.asset_id}
-                  className={
-                    selected ? 'checkout-row-selected' : ''
-                  }
-                >
-                  <td>
-                    <input
-                      type="checkbox"
-                      aria-label={`Select ${asset.asset_code}`}
-                      checked={selected}
-                      onChange={() => toggleAsset(asset.asset_id)}
-                      disabled={submitting}
-                    />
-                  </td>
-
-                  <td>
-                    <div className="checkout-asset-name">
-                      {asset.name}
-                    </div>
-
-                    <div className="checkout-asset-code">
-                      {asset.asset_code}
-                    </div>
-                    <div className="checkout-mobile-asset-details">
-                      {[asset.make, asset.model].filter(Boolean).join(' ')}
-                      {(asset.kit_name || asset.kit_code) && (
-                        <div>{asset.kit_name || asset.kit_code}</div>
-                      )}
-                    </div>
-                  </td>
-
-                  <td className="checkout-desktop-detail">
-                    {[asset.make, asset.model]
-                      .filter(Boolean)
-                      .join(' ') || '—'}
-                  </td>
-
-                  <td className="checkout-desktop-detail">
-                    <div>{asset.kit_code || '—'}</div>
-                    <small>{asset.kit_name || ''}</small>
-                  </td>
-
-                  <td>
-                    <span className="checkout-status">
-                      {statusLabel}
-                    </span>
-                  </td>
-                </tr>
-              )
-            })}
-
-            {filteredAssets.length === 0 && (
-              <tr>
-                <td colSpan="5">
-                  <div className="checkout-empty">
-                    <h3>
-                      {isCheckout
-                        ? 'No available assets found'
-                        : 'No checked-out assets found'}
-                    </h3>
-
-                    <p>
-                      {isCheckout
-                        ? 'Try another search or kit. Only available assets can be checked out.'
-                        : 'Try another search or kit. Only checked-out assets can be returned.'}
-                    </p>
-                  </div>
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      <WorkflowAssetGrid assets={filteredAssets} renderAsset={(asset) => (
+        <label key={asset.asset_id} className="workflow-asset-tile">
+          <input type="checkbox" checked={selectedAssets.includes(asset.asset_id)}
+            aria-label={`Select ${asset.name} (${asset.asset_code})`}
+            onChange={() => toggleAsset(asset.asset_id)} disabled={submitting} />
+          <span>
+            <strong>{asset.name}</strong>
+            <small>{asset.asset_code}</small>
+            {(asset.make || asset.model) && <small>{[asset.make, asset.model].filter(Boolean).join(' ')}</small>}
+            {(asset.kit_name || asset.kit_code) && <small>{asset.kit_name || asset.kit_code}</small>}
+          </span>
+          <small className="checkout-status">{statusLabel}</small>
+        </label>
+      )} />
+      {filteredAssets.length === 0 && (
+        <div className="checkout-empty">
+          <h3>{isCheckout ? 'No available assets found' : 'No checked-out assets found'}</h3>
+          <p>{isCheckout
+            ? 'Try another search or kit. Only available assets can be checked out.'
+            : 'Try another search or kit. Only checked-out assets can be returned.'}</p>
+        </div>
+      )}
 
       <section className="checkout-action-panel">
         <div>

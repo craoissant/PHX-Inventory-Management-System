@@ -82,20 +82,20 @@ def _asset_response(row):
 
 
 @router.get("", response_model=list[AssetResponse])
-def get_assets(current_user=Depends(get_current_user)):
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(ASSET_SELECT + " ORDER BY a.asset_code")
-            rows = cursor.fetchall()
+async def get_assets(current_user=Depends(get_current_user)):
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(ASSET_SELECT + " ORDER BY a.asset_code")
+            rows = await cursor.fetchall()
     return [_asset_response(row) for row in rows]
 
 
 @router.get("/{asset_id}", response_model=AssetResponse)
-def get_asset(asset_id: UUID, current_user=Depends(get_current_user)):
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(ASSET_SELECT + " WHERE a.asset_id = %s", (asset_id,))
-            row = cursor.fetchone()
+async def get_asset(asset_id: UUID, current_user=Depends(get_current_user)):
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(ASSET_SELECT + " WHERE a.asset_id = %s", (asset_id,))
+            row = await cursor.fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Asset not found")
     return _asset_response(row)
@@ -105,15 +105,15 @@ def get_asset(asset_id: UUID, current_user=Depends(get_current_user)):
     "/{asset_id}/movements",
     response_model=list[AssetMovementResponse],
 )
-def get_asset_movements(
+async def get_asset_movements(
     asset_id: str,
     current_user=Depends(get_current_user),
 ):
-    return _read_asset_movements(asset_id)
+    return await _read_asset_movements(asset_id)
 
 
 @router.get("/{asset_id}/movements/page")
-def get_asset_movement_page(
+async def get_asset_movement_page(
     asset_id: UUID,
     limit: int = Query(25, ge=1, le=100),
     before_created_at: datetime | None = None,
@@ -122,7 +122,7 @@ def get_asset_movement_page(
 ):
     if (before_created_at is None) != (before_id is None):
         raise HTTPException(422, "Both cursor fields are required")
-    movements = _read_asset_movements(asset_id, limit + 1, before_created_at, before_id)
+    movements = await _read_asset_movements(asset_id, limit + 1, before_created_at, before_id)
     visible = movements[:limit]
     next_cursor = None
     if len(movements) > limit:
@@ -131,7 +131,7 @@ def get_asset_movement_page(
     return {"items": visible, "next_cursor": next_cursor}
 
 
-def _read_asset_movements(asset_id, limit=None, before_created_at=None, before_id=None):
+async def _read_asset_movements(asset_id, limit=None, before_created_at=None, before_id=None):
     params = [asset_id]
     where = ""
     if before_id is not None:
@@ -142,9 +142,9 @@ def _read_asset_movements(asset_id, limit=None, before_created_at=None, before_i
         order += ", movement_id DESC LIMIT %s"
         params.append(limit)
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 """
                 SELECT 1
                 FROM assets
@@ -153,13 +153,13 @@ def _read_asset_movements(asset_id, limit=None, before_created_at=None, before_i
                 (asset_id,),
             )
 
-            if not cursor.fetchone():
+            if not await cursor.fetchone():
                 raise HTTPException(
                     status_code=404,
                     detail="Asset not found",
                 )
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 SELECT
                     movement_id,
@@ -182,7 +182,7 @@ def _read_asset_movements(asset_id, limit=None, before_created_at=None, before_i
                 """ + where + order,
                 tuple(params),
             )
-            rows = cursor.fetchall()
+            rows = await cursor.fetchall()
 
     return [
         AssetMovementResponse(
@@ -207,14 +207,14 @@ def _read_asset_movements(asset_id, limit=None, before_created_at=None, before_i
 
 
 @router.post("/{asset_id}/handover")
-def handover_asset(
+async def handover_asset(
     asset_id: str,
     request: AssetHandoverRequest,
     current_user=Depends(get_current_user),
 ):
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            result = perform_asset_handover(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            result = await perform_asset_handover(
                 cursor,
                 asset_id=asset_id,
                 to_possession_id=request.to_possession_id,
@@ -225,7 +225,7 @@ def handover_asset(
                 notes=request.notes,
             )
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "movement_id": result["movement_id"],
@@ -235,7 +235,7 @@ def handover_asset(
 
 
 @router.post("/{asset_id}/status")
-def change_asset_status(
+async def change_asset_status(
     asset_id: str,
     request: AssetStatusChangeRequest,
     current_user=Depends(get_current_user),
@@ -269,9 +269,9 @@ def change_asset_status(
             detail=f"Invalid asset status: {request.to_status}",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 """
                 SELECT
                     status,
@@ -282,7 +282,7 @@ def change_asset_status(
                 """,
                 (asset_id,),
             )
-            asset = cursor.fetchone()
+            asset = await cursor.fetchone()
 
             if not asset:
                 raise HTTPException(
@@ -305,11 +305,11 @@ def change_asset_status(
                 )
 
             if from_status == "MISSING":
-                cursor.execute(
+                await cursor.execute(
                     "SELECT 1 FROM request_items WHERE asset_id = %s AND item_status = 'MISSING' LIMIT 1",
                     (asset_id,),
                 )
-                if cursor.fetchone():
+                if await cursor.fetchone():
                     raise HTTPException(409, "Recover this asset through its request return review.")
 
             if from_status == request.to_status:
@@ -321,7 +321,7 @@ def change_asset_status(
                     ),
                 )
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 UPDATE assets
                 SET
@@ -332,7 +332,7 @@ def change_asset_status(
                 (request.to_status, asset_id),
             )
 
-            cursor.execute(
+            await cursor.execute(
                 """
                 INSERT INTO asset_movements (
                     asset_id,
@@ -363,9 +363,9 @@ def change_asset_status(
                     request.notes,
                 ),
             )
-            movement_id = cursor.fetchone()[0]
+            movement_id = (await cursor.fetchone())[0]
 
-        connection.commit()
+        await connection.commit()
 
     return {
         "movement_id": movement_id,
@@ -376,7 +376,7 @@ def change_asset_status(
 
 
 @router.post("/direct-checkout")
-def direct_checkout(
+async def direct_checkout(
     request: DirectCheckoutRequest,
     current_user=Depends(
         require_role("MANAGER", "ADMIN", "DEVELOPER")
@@ -397,28 +397,29 @@ def direct_checkout(
             detail="Duplicate assets are not allowed",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
 
             # 1. Validate every asset before changing anything.
+            await cursor.execute(
+                """
+                SELECT
+                    a.asset_id,
+                    a.status,
+                    a.responsible_person_id,
+                    k.assigned_person_id,
+                    k.active
+                FROM assets a
+                JOIN kits k ON k.kit_id = a.kit_id
+                WHERE a.asset_id = ANY(%s::uuid[])
+                ORDER BY a.asset_id
+                FOR UPDATE OF a, k
+                """,
+                (request.asset_ids,),
+            )
+            assets = {row[0]: row[1:] for row in await cursor.fetchall()}
             for asset_id in request.asset_ids:
-                cursor.execute(
-                    """
-                    SELECT
-                        a.status,
-                        a.responsible_person_id,
-                        k.assigned_person_id,
-                        k.active
-                    FROM assets a
-                    JOIN kits k ON k.kit_id = a.kit_id
-                    WHERE a.asset_id = %s
-                    FOR UPDATE OF a, k
-                    """,
-                    (asset_id,),
-                )
-
-                asset = cursor.fetchone()
-
+                asset = assets.get(asset_id)
                 if not asset:
                     raise HTTPException(
                         status_code=404,
@@ -459,49 +460,26 @@ def direct_checkout(
                         ),
                     )
 
-            # 2. Directly update each asset and record its status change.
-            for asset_id in request.asset_ids:
-                cursor.execute(
-                    """
-                    UPDATE assets
-                    SET
-                        status = 'CHECKED_OUT',
-                        current_possession_id = %s,
-                        updated_at = now()
-                    WHERE asset_id = %s
-                    """,
-                    (UUID(person_id), asset_id),
+            await cursor.execute(
+                """
+                UPDATE assets
+                SET status = 'CHECKED_OUT', current_possession_id = %s, updated_at = now()
+                WHERE asset_id = ANY(%s::uuid[])
+                """,
+                (UUID(person_id), request.asset_ids),
+            )
+            await cursor.execute(
+                """
+                INSERT INTO asset_movements (
+                    asset_id, movement_type, from_status, to_status, reason, performed_by, notes
                 )
+                SELECT asset_id, 'STATUS_CHANGE', 'AVAILABLE', 'CHECKED_OUT', 'Direct checkout', %s, %s
+                FROM unnest(%s::uuid[]) AS selected(asset_id)
+                """,
+                (person_id, request.notes, request.asset_ids),
+            )
 
-                cursor.execute(
-                    """
-                    INSERT INTO asset_movements (
-                        asset_id,
-                        movement_type,
-                        from_status,
-                        to_status,
-                        reason,
-                        performed_by,
-                        notes
-                    )
-                    VALUES (
-                        %s,
-                        'STATUS_CHANGE',
-                        'AVAILABLE',
-                        'CHECKED_OUT',
-                        'Direct checkout',
-                        %s,
-                        %s
-                    )
-                    """,
-                    (
-                        asset_id,
-                        person_id,
-                        request.notes,
-                    ),
-                )
-
-        connection.commit()
+        await connection.commit()
 
     return {
         "message": (
@@ -513,7 +491,7 @@ def direct_checkout(
 
     
 @router.post("/direct-return")
-def direct_return(
+async def direct_return(
     request: DirectCheckoutRequest,
     current_user=Depends(
         require_role("MANAGER", "ADMIN", "DEVELOPER")
@@ -534,25 +512,37 @@ def direct_return(
             detail="Duplicate assets are not allowed",
         )
 
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
+    async with get_connection() as connection:
+        async with connection.cursor() as cursor:
             # Validate every asset before making any changes.
+            await cursor.execute(
+                """
+                SELECT
+                    a.asset_id,
+                    a.status,
+                    a.responsible_person_id,
+                    k.assigned_person_id
+                FROM assets a
+                JOIN kits k ON k.kit_id = a.kit_id
+                WHERE a.asset_id = ANY(%s::uuid[])
+                ORDER BY a.asset_id
+                FOR UPDATE OF a, k
+                """,
+                (request.asset_ids,),
+            )
+            assets = {row[0]: row[1:] for row in await cursor.fetchall()}
+            await cursor.execute(
+                """
+                SELECT DISTINCT ri.asset_id FROM request_items ri
+                JOIN requests r ON r.request_id = ri.request_id
+                WHERE ri.asset_id = ANY(%s::uuid[]) AND ri.item_status IN ('TAKEN', 'RETURNED')
+                  AND r.status IN ('CHECKED_OUT', 'RETURN_PENDING')
+                """,
+                (request.asset_ids,),
+            )
+            request_returns = {row[0] for row in await cursor.fetchall()}
             for asset_id in request.asset_ids:
-                cursor.execute(
-                    """
-                    SELECT
-                        a.status,
-                        a.responsible_person_id,
-                        k.assigned_person_id
-                    FROM assets a
-                    JOIN kits k ON k.kit_id = a.kit_id
-                    WHERE a.asset_id = %s
-                    FOR UPDATE OF a, k
-                    """,
-                    (asset_id,),
-                )
-                asset = cursor.fetchone()
-
+                asset = assets.get(asset_id)
                 if not asset:
                     raise HTTPException(
                         status_code=404,
@@ -561,17 +551,7 @@ def direct_return(
 
                 status, responsible_person_id, assigned_person_id = asset
 
-                cursor.execute(
-                    """
-                    SELECT 1 FROM request_items ri
-                    JOIN requests r ON r.request_id = ri.request_id
-                    WHERE ri.asset_id = %s AND ri.item_status IN ('TAKEN', 'RETURNED')
-                      AND r.status IN ('CHECKED_OUT', 'RETURN_PENDING')
-                    LIMIT 1
-                    """,
-                    (asset_id,),
-                )
-                if cursor.fetchone():
+                if asset_id in request_returns:
                     raise HTTPException(409, "Return this asset through its equipment request.")
 
                 if status != "CHECKED_OUT":
@@ -592,51 +572,26 @@ def direct_return(
                         ),
                     )
 
-            # All assets passed validation. Return them.
-            for asset_id in request.asset_ids:
-                cursor.execute(
-                    """
-                    UPDATE assets
-                    SET
-                        status = 'AVAILABLE',
-                        current_possession_id = NULL,
-                        updated_at = now()
-                    WHERE asset_id = %s
-                    """,
-                    (asset_id,),
+            await cursor.execute(
+                """
+                UPDATE assets
+                SET status = 'AVAILABLE', current_possession_id = NULL, updated_at = now()
+                WHERE asset_id = ANY(%s::uuid[])
+                """,
+                (request.asset_ids,),
+            )
+            await cursor.execute(
+                """
+                INSERT INTO asset_movements (
+                    asset_id, movement_type, from_status, to_status, reason, performed_by, notes
                 )
+                SELECT asset_id, 'STATUS_CHANGE', 'CHECKED_OUT', 'AVAILABLE', 'Direct return', %s, %s
+                FROM unnest(%s::uuid[]) AS selected(asset_id)
+                """,
+                (person_id, request.notes, request.asset_ids),
+            )
 
-                # STATUS_CHANGE requires from_status and to_status.
-                # Possession is cleared on the asset itself above.
-                cursor.execute(
-                    """
-                    INSERT INTO asset_movements (
-                        asset_id,
-                        movement_type,
-                        from_status,
-                        to_status,
-                        reason,
-                        performed_by,
-                        notes
-                    )
-                    VALUES (
-                        %s,
-                        'STATUS_CHANGE',
-                        'CHECKED_OUT',
-                        'AVAILABLE',
-                        'Direct return',
-                        %s,
-                        %s
-                    )
-                    """,
-                    (
-                        asset_id,
-                        person_id,
-                        request.notes,
-                    ),
-                )
-
-        connection.commit()
+        await connection.commit()
 
     return {
         "message": (

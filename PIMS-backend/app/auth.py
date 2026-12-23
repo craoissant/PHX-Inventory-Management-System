@@ -1,4 +1,5 @@
 
+import asyncio
 import os
 import time
 from uuid import UUID
@@ -8,31 +9,57 @@ from dotenv import load_dotenv
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.database import get_connection
+from app.database import get_connection, worker_env
 
 
 load_dotenv()
 
 
-SUPABASE_URL = os.getenv("SUPABASE_URL")
+_local_url = os.getenv("SUPABASE_URL")
+_jwks_client = jwt.PyJWKClient(f"{_local_url}/auth/v1/.well-known/jwks.json") if _local_url else None
+_worker_keys = {}
 
-if not SUPABASE_URL:
-    raise RuntimeError("SUPABASE_URL is not set in the .env file")
 
+async def _get_signing_key(token, issuer, *, worker):
+    if not worker:
+        return await asyncio.to_thread(_jwks_client.get_signing_key_from_jwt, token)
 
-SUPABASE_ISSUER = f"{SUPABASE_URL}/auth/v1"
-SUPABASE_JWKS_URL = f"{SUPABASE_ISSUER}/.well-known/jwks.json"
+    from workers import fetch
+
+    header = jwt.get_unverified_header(token)
+    kid = header.get("kid")
+    expires, keys = _worker_keys.get(issuer, (0, ()))
+    if time.monotonic() < expires:
+        for key in keys:
+            if key.key_id == kid:
+                return key
+
+    try:
+        async with asyncio.timeout(10):
+            response = await fetch(f"{issuer}/.well-known/jwks.json")
+            if not response.ok:
+                raise jwt.PyJWKClientError("Could not retrieve Supabase signing keys")
+            keys = jwt.PyJWKSet.from_json(await response.text()).keys
+    except Exception as error:
+        raise jwt.PyJWKClientError("Could not retrieve Supabase signing keys") from error
+
+    keys = [key for key in keys if key.public_key_use in ("sig", None) and key.key_id]
+    _worker_keys[issuer] = (time.monotonic() + 300, keys)
+    for key in keys:
+        if key.key_id == kid:
+            return key
+    raise jwt.PyJWKClientError("No matching Supabase signing key")
 
 
 security = HTTPBearer()
 
-_jwks_client = jwt.PyJWKClient(SUPABASE_JWKS_URL)
 
-
-def get_current_user(
+async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ):
     token = credentials.credentials
+    env = worker_env.get()
+    issuer = f"{env.SUPABASE_URL if env is not None else _local_url}/auth/v1"
 
     total_start = time.perf_counter()
 
@@ -40,7 +67,7 @@ def get_current_user(
     jwks_start = time.perf_counter()
 
     try:
-        signing_key = _jwks_client.get_signing_key_from_jwt(token)
+        signing_key = await _get_signing_key(token, issuer, worker=env is not None)
 
         jwks_time = time.perf_counter() - jwks_start
 
@@ -51,7 +78,7 @@ def get_current_user(
             token,
             signing_key.key,
             algorithms=["RS256", "ES256"],
-            issuer=SUPABASE_ISSUER,
+            issuer=issuer,
             audience="authenticated",
         )
 
@@ -86,15 +113,15 @@ def get_current_user(
 
     connection_context = get_connection()
 
-    with connection_context as connection:
+    async with connection_context as connection:
 
         connection_time = time.perf_counter() - connection_start
 
         # 4. Execute profile query
         query_start = time.perf_counter()
 
-        with connection.cursor() as cursor:
-            cursor.execute(
+        async with connection.cursor() as cursor:
+            await cursor.execute(
                 """
                 SELECT
                     p.person_id,
@@ -111,7 +138,7 @@ def get_current_user(
                 (auth_user_uuid,),
             )
 
-            person = cursor.fetchone()
+            person = await cursor.fetchone()
 
         query_time = time.perf_counter() - query_start
 
@@ -143,7 +170,7 @@ def get_current_user(
 
 
 def require_role(*allowed_roles):
-    def role_checker(current_user=Depends(get_current_user)):
+    async def role_checker(current_user=Depends(get_current_user)):
         if current_user["system_role"] not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

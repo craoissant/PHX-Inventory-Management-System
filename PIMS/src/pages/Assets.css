@@ -392,3 +392,10 @@
     font-size: 26px;
   }
 }
+.asset-kit-name {
+  display: block;
+  margin-top: 0.2rem;
+  color: #52645b;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}

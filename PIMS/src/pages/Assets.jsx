@@ -92,6 +92,8 @@ function Assets() {
         asset.model,
         asset.serial_number,
         asset.asset_type,
+        asset.kit_name,
+        asset.kit_code,
       ]
 
       const matchesSearch =
@@ -476,6 +478,9 @@ function Assets() {
 
                   <td>
                     <strong>{asset.name || '—'}</strong>
+                    {(asset.kit_name || asset.kit_code) && (
+                      <small className="asset-kit-name">{asset.kit_name || asset.kit_code}</small>
+                    )}
                   </td>
 
                   <td>
